@@ -587,7 +587,7 @@ bool BitPackerCore::Pack( const int64_t value )
 	if ( value == 0 )
 	{
 		QueueBits( (char*)&value, 1 );
-		Pack( (uint64_t)0ULL );
+		Pack( static_cast<uint64_t>( 0 ) );
 	}
 	else if ( value > 0 )
 	{
@@ -776,7 +776,7 @@ bool BitPackerCore::Pack( const double value, unsigned int places )
 	QueueBits( (char*)&val, 1 );
 
 	val = (unsigned long long)(value * (double)(1UL<<places));
-	return Pack( (uint64_t)val );
+	return Pack( static_cast<uint64_t>( val ) );
 }
 
 //------------------------------------------------------------------------------
@@ -842,12 +842,12 @@ bool BitPackerCore::Unpack( int64_t& value )
 	DeQueueBits( (char *)&value, 1 );
 	if ( value )
 	{
-		Unpack( (uint64_t&)value );
+		Unpack( reinterpret_cast<uint64_t&>( value ) );
 		value = -value;
 	}
 	else
 	{
-		Unpack( (uint64_t&)value );
+		Unpack( reinterpret_cast<uint64_t&>( value ) );
 	}
 
 	return Valid();

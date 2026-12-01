@@ -626,7 +626,7 @@ bool BlueNet::SendPacketToClientList( const unsigned long long* clientList,
 
 				for( int j=0; j<list[i].num; j++ ) // append in the targets
 				{
-					packer.Pack( (uint64_t)list[i].recipients[j] );
+					packer.Pack( static_cast<uint64_t>( list[i].recipients[j] ) );
 				}
 
 				ret = SendPacketEx( list[i].transport, data, len, headerData, packer.Finalize(), PRIORITY_HIGH ) ? ret : false;

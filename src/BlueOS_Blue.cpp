@@ -7,9 +7,11 @@
 #if __APPLE__
 #include <sys/sysctl.h>
 #elif __linux__
-#include <filesystem>
+#include <cerrno>
+#include <cstring>
 #include <dirent.h>
-#include <strings.h>
+
+#include <filesystem>
 #endif
 
 #if BLUE_WITH_PYTHON
@@ -169,20 +171,24 @@ static PyObject *PyGetExeFilePids( PyObject* self, PyObject* args)
 
 #elif __linux__
 
-
-static PyObject* PyGetExeFilePids( PyObject* self, PyObject* args )
+static PyObject* PyGetExeFilePids( PyObject* /*self*/, PyObject* args )
 {
 	if( !PyArg_ParseTuple( args, "" ) )
 	{
 		return nullptr;
 	}
 
-	DIR* proc = opendir( "/proc" );
-	if( !proc )
+	DIR* procDirectory = opendir( "/proc" );
+	if( !procDirectory )
 	{
 		return PyErr_SetFromErrnoWithFilename( PyExc_OSError, "/proc" );
 	}
-	ON_BLOCK_EXIT( [&] { closedir( proc ); } );
+	ON_BLOCK_EXIT( [&] {
+		if( closedir( procDirectory ) != 0 )
+		{
+			CCP_LOGWARN( "Failed to close /proc: %s", strerror( errno ) );
+		}
+	} );
 
 	BluePy list( PyList_New( 0 ) );
 	if( !list )
@@ -190,8 +196,20 @@ static PyObject* PyGetExeFilePids( PyObject* self, PyObject* args )
 		return nullptr;
 	}
 
-	while( dirent* entry = readdir( proc ) )
+	while( true )
 	{
+		// readdir returns nullptr both at the end and on error; only an error sets errno
+		errno = 0;
+		const dirent* entry = readdir( procDirectory );
+		if( !entry )
+		{
+			if( errno != 0 )
+			{
+				return PyErr_SetFromErrnoWithFilename( PyExc_OSError, "/proc" );
+			}
+			break;
+		}
+
 		// Process directories are the purely numeric entries
 		char* end = nullptr;
 		const long pid = strtol( entry->d_name, &end, 10 );
@@ -200,22 +218,30 @@ static PyObject* PyGetExeFilePids( PyObject* self, PyObject* args )
 			continue;
 		}
 
-                char commPath[64];
-		snprintf( commPath, sizeof( commPath ), "/proc/%ld/exe", pid );
-		std::string filename;
-		try {
-		  auto symlink = std::filesystem::read_symlink(commPath);
-	 	  filename = symlink.filename();
+		// The process may have exited, or belong to another user, so a failed lookup just skips it
+		const std::filesystem::path exePath = std::filesystem::path( "/proc" ) / entry->d_name / "exe";
+		std::error_code error;
+		const std::filesystem::path executable = std::filesystem::read_symlink( exePath, error );
+		if( error )
+		{
+			continue;
 		}
-		catch (const std::filesystem::filesystem_error& _e) {
-                  continue;
-		}
+
 		// Windows matches "exefile.exe" case-insensitively and macOS matches "Exefile"
-		if (filename.find("exefile") != std::string::npos) {
-			if( PyList_Append( list, BluePy( PyLong_FromLong( pid ) ) ) != 0 )
-			{
-				return nullptr;
-			}
+		const std::string filename = executable.filename().string();
+		if( filename.find( "exefile" ) == std::string::npos )
+		{
+			continue;
+		}
+
+		BluePy pidObject( PyLong_FromLong( pid ) );
+		if( !pidObject )
+		{
+			return nullptr;
+		}
+		if( PyList_Append( list, pidObject ) != 0 )
+		{
+			return nullptr;
 		}
 	}
 

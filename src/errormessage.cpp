@@ -12,6 +12,7 @@
 #elif __linux__
 #include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <iconv.h>
 #include <map>
 #include <sstream>
@@ -279,6 +280,9 @@ std::string GetOSLanguageCode()
 	// extension), then LC_ALL, LC_MESSAGES and LANG. Values look like "fr_FR.UTF-8" or "de:en".
 	// Use the first entry whose primary language we have strings for, like Windows does.
 	static const std::vector<std::string> linuxLanguageTags{ de, en, es, fr, ja, ko, ru, zh };
+	const auto toLower = []( char character ) {
+		return static_cast<char>( std::tolower( static_cast<unsigned char>( character ) ) );
+	};
 
 	for( const char* variable : { "LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG" } )
 	{
@@ -288,13 +292,13 @@ std::string GetOSLanguageCode()
 			continue;
 		}
 
-		std::stringstream entries( value );
+		std::istringstream entries( value );
 		std::string entry;
 		while( std::getline( entries, entry, ':' ) )
 		{
-			std::string primary = entry.substr( 0, entry.find_first_of( "_.@-" ) );
-			std::transform( primary.begin(), primary.end(), primary.begin(), []( char c ) { return char( std::tolower( c ) ); } );
-			auto match = std::find( linuxLanguageTags.begin(), linuxLanguageTags.end(), primary );
+			std::string primaryLanguage = entry.substr( 0, entry.find_first_of( "_.@-" ) );
+			std::transform( primaryLanguage.begin(), primaryLanguage.end(), primaryLanguage.begin(), toLower );
+			const auto match = std::find( linuxLanguageTags.begin(), linuxLanguageTags.end(), primaryLanguage );
 			if( match != linuxLanguageTags.end() )
 			{
 				return *match;
@@ -411,7 +415,9 @@ void DisplayErrorMessageBox( const char* title, const char* message )
 #elif __linux__
 	// The string tables are stored in Windows code pages, so convert to UTF-8 before display
 	const char* codePage = GetIconvCodePageForLanguageCode( GetLanguageCode() );
-	DisplayUtf8ErrorMessageBox( ConvertCodePageToUtf8( title, codePage ).c_str(), ConvertCodePageToUtf8( message, codePage ).c_str() );
+	const std::string utf8Title = ConvertCodePageToUtf8( title, codePage );
+	const std::string utf8Message = ConvertCodePageToUtf8( message, codePage );
+	DisplayUtf8ErrorMessageBox( utf8Title.c_str(), utf8Message.c_str() );
 #else
 #error Unsupported platform!
 #endif
@@ -420,8 +426,12 @@ void DisplayErrorMessageBox( const char* title, const char* message )
 #if __linux__
 namespace
 {
+// Exit status used by posix_spawn's child when the program could not be executed
+constexpr int EXIT_NOT_FOUND = 127;
+
 /*
-	Runs a program and waits for it to exit. Returns false if it could not be started or failed.
+	Runs a program and waits for it to exit. Returns true if the program ran, whatever its exit
+	status, and false if it could not be started or waited for.
 	posix_spawnp is used rather than fork so this is safe in a multi-threaded process.
 */
 bool RunAndWait( const std::vector<std::string>& arguments )
@@ -447,9 +457,8 @@ bool RunAndWait( const std::vector<std::string>& arguments )
 			return false;
 		}
 	}
-	// zenity and kdialog exit with 0 when the dialog is dismissed with OK. 127 means the
-	// program could not be executed at all.
-	return WIFEXITED( status ) && WEXITSTATUS( status ) != 127;
+	// zenity and kdialog exit with 0 when the dialog is dismissed with OK
+	return WIFEXITED( status ) && WEXITSTATUS( status ) != EXIT_NOT_FOUND;
 }
 }
 
@@ -466,8 +475,8 @@ const char* GetIconvCodePageForLanguageCode( const std::string& languageCode )
 		{ ru, "CP866" },
 		{ zh, "CP936" }
 	};
-	auto iter = iconvCodePageTable.find( languageCode );
-	return iter != iconvCodePageTable.end() ? iter->second : "CP1252";
+	const auto found = iconvCodePageTable.find( languageCode );
+	return found != iconvCodePageTable.end() ? found->second : "CP1252";
 }
 
 std::string ConvertCodePageToUtf8( const char* text, const char* codePage )
@@ -478,18 +487,24 @@ std::string ConvertCodePageToUtf8( const char* text, const char* codePage )
 	{
 		return input;
 	}
-	ON_BLOCK_EXIT( [&] { iconv_close( converter ); } );
+	ON_BLOCK_EXIT( [&] {
+		if( iconv_close( converter ) != 0 )
+		{
+			CCP_LOGWARN( "Failed to close the %s to UTF-8 converter: %s", codePage, strerror( errno ) );
+		}
+	} );
 
 	std::string output( input.size() * 4 + 1, '\0' ); // UTF-8 needs at most 4 bytes per character
-	char* in = input.data();
-	size_t inLeft = input.size();
-	char* out = output.data();
-	size_t outLeft = output.size();
-	if( iconv( converter, &in, &inLeft, &out, &outLeft ) == static_cast<size_t>( -1 ) )
+	char* inputCursor = input.data();
+	size_t inputBytesLeft = input.size();
+	char* outputCursor = output.data();
+	size_t outputBytesLeft = output.size();
+	const size_t result = iconv( converter, &inputCursor, &inputBytesLeft, &outputCursor, &outputBytesLeft );
+	if( result == static_cast<size_t>( -1 ) )
 	{
 		return input;
 	}
-	output.resize( output.size() - outLeft );
+	output.resize( output.size() - outputBytesLeft );
 	return output;
 }
 
@@ -497,10 +512,14 @@ void DisplayUtf8ErrorMessageBox( const char* title, const char* message )
 {
 	// Always leave a record, since there may be no desktop session to show a dialog in
 	CCP_LOGERR( "%s: %s", title, message );
-	fprintf( stderr, "%s: %s\n", title, message );
+	if( fprintf( stderr, "%s: %s\n", title, message ) < 0 )
+	{
+		CCP_LOGWARN( "Failed to write the error message to stderr" );
+	}
 
-	const bool hasDisplay = std::getenv( "DISPLAY" ) || std::getenv( "WAYLAND_DISPLAY" );
-	if( !hasDisplay )
+	const bool hasX11Display = std::getenv( "DISPLAY" ) != nullptr;
+	const bool hasWaylandDisplay = std::getenv( "WAYLAND_DISPLAY" ) != nullptr;
+	if( !hasX11Display && !hasWaylandDisplay )
 	{
 		return;
 	}
@@ -511,6 +530,9 @@ void DisplayUtf8ErrorMessageBox( const char* title, const char* message )
 	{
 		return;
 	}
-	RunAndWait( { "kdialog", "--title", title, "--error", message } );
+	if( !RunAndWait( { "kdialog", "--title", title, "--error", message } ) )
+	{
+		CCP_LOGWARN( "Could not show an error dialog: neither zenity nor kdialog could be run" );
+	}
 }
 #endif

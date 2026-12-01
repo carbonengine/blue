@@ -82,7 +82,7 @@ TEST_F( PythonMemoryAllocatorTest, TracksAllocatedAmount )
 	CcpStatistics::Update();
 #if __linux__
 	// glibc's malloc_usable_size can round up, so only a lower bound holds
-	EXPECT_GE( int64_t( CCP_STATS_GET( pyMemory ) ), initial + 128 ) << "Malloc failed for Domain: " << domain;
+	EXPECT_GE( static_cast<int64_t>( CCP_STATS_GET( pyMemory ) ), initial + 128 ) << "Malloc failed for Domain: " << domain;
 #else
 	EXPECT_EQ( int64_t( CCP_STATS_GET( pyMemory ) ), initial + 128 ) << "Malloc failed for Domain: " << domain;
 #endif
@@ -90,7 +90,7 @@ TEST_F( PythonMemoryAllocatorTest, TracksAllocatedAmount )
 	mem = observed.realloc( observed.ctx, mem, 256 );
 	CcpStatistics::Update();
 #if __linux__
-	EXPECT_GE( int64_t( CCP_STATS_GET( pyMemory ) ), initial + 256 ) << "Realloc failed for Domain: " << domain;
+	EXPECT_GE( static_cast<int64_t>( CCP_STATS_GET( pyMemory ) ), initial + 256 ) << "Realloc failed for Domain: " << domain;
 #else
 	EXPECT_EQ( int64_t( CCP_STATS_GET( pyMemory ) ), initial + 256 ) << "Realloc failed for Domain: " << domain;
 #endif
@@ -102,7 +102,7 @@ TEST_F( PythonMemoryAllocatorTest, TracksAllocatedAmount )
 	mem = observed.calloc( observed.ctx, 4, 256 );
 	CcpStatistics::Update();
 #if __linux__
-	EXPECT_GE( int64_t( CCP_STATS_GET( pyMemory ) ), initial + 1024 ) << "Calloc failed for Domain: " << domain;
+	EXPECT_GE( static_cast<int64_t>( CCP_STATS_GET( pyMemory ) ), initial + 1024 ) << "Calloc failed for Domain: " << domain;
 #else
 	EXPECT_EQ( int64_t( CCP_STATS_GET( pyMemory ) ), initial + 1024 ) << "Calloc failed for Domain: " << domain;
 #endif

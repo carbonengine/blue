@@ -179,11 +179,11 @@ private:
 	void GatherProcessInfo()
 	{
 		m_pid = CcpGetCurrentProcessId();
-#ifdef _WIN32
+#if _WIN32
 		DWORD tmp = sizeof( m_machineName );
 		GetComputerNameA( m_machineName, &tmp );
 		GetModuleFileNameA( nullptr, m_executablePath, sizeof( m_executablePath ) );
-#elif defined( __APPLE__ )
+#elif __APPLE__
 		char buffer[1024] = { 0 };
 		size_t size = sizeof( buffer );
 		sysctlbyname( "kern.hostname", buffer, &size, nullptr, 0 );
@@ -198,19 +198,27 @@ private:
 				free( path );
 			}
 		}
-#elif defined( __linux__ )
+#elif __linux__
+		// This runs while the logger is being set up, so failures can't be logged. The constructor has
+		// already emptied both fields, and they stay empty if the lookup fails.
 		char buffer[1024] = { 0 };
-		if( gethostname( buffer, sizeof( buffer ) - 1 ) == 0 )
+		const int hostNameResult = gethostname( buffer, sizeof( buffer ) - 1 );
+		if( hostNameResult == 0 )
 		{
-			strcpy_s( m_machineName, _TRUNCATE, buffer );
+			// Truncating to fit the fixed size field is acceptable for a display name
+			static_cast<void>( strcpy_s( m_machineName, _TRUNCATE, buffer ) );
 		}
+
 		// readlink does not null-terminate, so leave room for the terminator
 		const ssize_t length = readlink( "/proc/self/exe", buffer, sizeof( buffer ) - 1 );
 		if( length > 0 )
 		{
 			buffer[length] = '\0';
-			strcpy_s( m_executablePath, _TRUNCATE, buffer );
+			// Truncating to fit the fixed size field is acceptable for a display name
+			static_cast<void>( strcpy_s( m_executablePath, _TRUNCATE, buffer ) );
 		}
+#else
+#error "Unsupported platform"
 #endif
 	}
 

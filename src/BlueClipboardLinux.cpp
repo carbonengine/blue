@@ -1,4 +1,4 @@
-// Copyright © 2021 CCP ehf.
+// Copyright © 2026 CCP ehf.
 
 #include "StdAfx.h"
 #include "BlueClipboard.h"
@@ -6,14 +6,17 @@
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
 #include <poll.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <array>
 #include <chrono>
 #include <string>
+#include <thread>
 #include <vector>
 
 /*
@@ -32,6 +35,9 @@ namespace
 // A clipboard owner that never answers must not hang the caller
 constexpr int TOOL_TIMEOUT_MS = 2000;
 
+// How often to check whether a tool has exited
+constexpr std::chrono::milliseconds TOOL_POLL_INTERVAL( 1 );
+
 // Exit status used by posix_spawn's child when the program could not be executed
 constexpr int EXIT_NOT_FOUND = 127;
 
@@ -39,9 +45,9 @@ using Command = std::vector<const char*>;
 
 enum class ToolResult
 {
-	Ok,         // Tool ran and succeeded
-	Failed,     // Tool ran but reported an error, e.g. no text on the clipboard
-	NotFound,   // Tool is not installed
+	OK, // Tool ran and succeeded
+	FAILED, // Tool ran but reported an error, e.g. no text on the clipboard
+	NOT_FOUND, // Tool is not installed
 };
 
 std::vector<Command> GetPasteCommands()
@@ -74,6 +80,38 @@ std::vector<Command> GetCopyCommands()
 	return commands;
 }
 
+/*
+	Closes a file descriptor if it is open. Nothing can be done about a failure to close a pipe,
+	so it is only logged.
+*/
+void CloseDescriptor( int fileDescriptor )
+{
+	if( fileDescriptor < 0 )
+	{
+		return;
+	}
+	if( close( fileDescriptor ) != 0 )
+	{
+		CCP_LOGWARN( "Failed to close clipboard tool pipe: %s", strerror( errno ) );
+	}
+}
+
+/*
+	Kills a tool that missed its deadline and reaps it so it does not linger as a zombie.
+*/
+void KillTool( pid_t pid )
+{
+	if( kill( pid, SIGKILL ) != 0 )
+	{
+		CCP_LOGWARN( "Failed to kill clipboard tool %d: %s", pid, strerror( errno ) );
+	}
+	int status = 0;
+	if( waitpid( pid, &status, 0 ) < 0 )
+	{
+		CCP_LOGWARN( "Failed to reap clipboard tool %d: %s", pid, strerror( errno ) );
+	}
+}
+
 ToolResult WaitForTool( pid_t pid, std::chrono::steady_clock::time_point deadline )
 {
 	int status = 0;
@@ -86,26 +124,167 @@ ToolResult WaitForTool( pid_t pid, std::chrono::steady_clock::time_point deadlin
 		}
 		if( result < 0 && errno != EINTR )
 		{
-			return ToolResult::Failed;
+			return ToolResult::FAILED;
 		}
 		if( std::chrono::steady_clock::now() >= deadline )
 		{
-			kill( pid, SIGKILL );
-			waitpid( pid, &status, 0 );
-			return ToolResult::Failed;
+			KillTool( pid );
+			return ToolResult::FAILED;
 		}
-		usleep( 1000 );
+		std::this_thread::sleep_for( TOOL_POLL_INTERVAL );
 	}
 
 	if( !WIFEXITED( status ) )
 	{
-		return ToolResult::Failed;
+		return ToolResult::FAILED;
 	}
 	if( WEXITSTATUS( status ) == EXIT_NOT_FOUND )
 	{
-		return ToolResult::NotFound;
+		return ToolResult::NOT_FOUND;
 	}
-	return WEXITSTATUS( status ) == 0 ? ToolResult::Ok : ToolResult::Failed;
+	return WEXITSTATUS( status ) == 0 ? ToolResult::OK : ToolResult::FAILED;
+}
+
+/*
+	Connects the tool's stdin and stdout to the given pipe ends, or to /dev/null where a pipe end
+	is -1, and discards its stderr. Returns 0 on success or an error number.
+*/
+int AddStreamActions( int stdinSource, int stdoutTarget, posix_spawn_file_actions_t* actions )
+{
+	int result = 0;
+	if( stdinSource >= 0 )
+	{
+		result = posix_spawn_file_actions_adddup2( actions, stdinSource, STDIN_FILENO );
+	}
+	else
+	{
+		result = posix_spawn_file_actions_addopen( actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0 );
+	}
+	if( result != 0 )
+	{
+		return result;
+	}
+
+	if( stdoutTarget >= 0 )
+	{
+		result = posix_spawn_file_actions_adddup2( actions, stdoutTarget, STDOUT_FILENO );
+	}
+	else
+	{
+		// wl-copy and xclip leave a background process serving the clipboard; it must not
+		// inherit anything we wait on.
+		result = posix_spawn_file_actions_addopen( actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0 );
+	}
+	if( result != 0 )
+	{
+		return result;
+	}
+
+	return posix_spawn_file_actions_addopen( actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0 );
+}
+
+/*
+	Starts a tool with the given pipe ends as its stdin and stdout (-1 for /dev/null).
+	Returns 0 on success or an error number.
+*/
+int SpawnTool( const Command& command, int stdinSource, int stdoutTarget, pid_t* pid )
+{
+	posix_spawn_file_actions_t actions;
+	const int initResult = posix_spawn_file_actions_init( &actions );
+	if( initResult != 0 )
+	{
+		return initResult;
+	}
+
+	int result = AddStreamActions( stdinSource, stdoutTarget, &actions );
+	if( result == 0 )
+	{
+		char* const* argv = const_cast<char* const*>( command.data() );
+		result = posix_spawnp( pid, command[0], &actions, nullptr, argv, environ );
+	}
+
+	if( posix_spawn_file_actions_destroy( &actions ) != 0 )
+	{
+		CCP_LOGWARN( "Failed to release the clipboard tool spawn actions" );
+	}
+	return result;
+}
+
+/*
+	Writes all of `input` to the tool's stdin. Returns false if the write failed.
+	Clipboard text is small enough that a blocking write cannot deadlock against the tool,
+	which reads all of its input before doing anything else.
+*/
+bool WriteToolInput( int stdinPipe, const std::string& input )
+{
+	const char* data = input.data();
+	size_t remaining = input.size();
+	while( remaining > 0 )
+	{
+		const ssize_t written = write( stdinPipe, data, remaining );
+		if( written < 0 )
+		{
+			if( errno == EINTR )
+			{
+				continue;
+			}
+			CCP_LOGWARN( "Failed to write to clipboard tool: %s", strerror( errno ) );
+			return false;
+		}
+		data += written;
+		remaining -= static_cast<size_t>( written );
+	}
+	return true;
+}
+
+/*
+	Reads the tool's stdout until it closes or the deadline passes. Returns false if reading failed.
+	Running out of time is not reported here; WaitForTool kills the tool and reports it.
+*/
+bool ReadToolOutput( int stdoutPipe, std::chrono::steady_clock::time_point deadline, std::string* output )
+{
+	std::array<char, 4096> buffer;
+	while( true )
+	{
+		const auto timeLeft = deadline - std::chrono::steady_clock::now();
+		const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>( timeLeft ).count();
+		if( remainingMs <= 0 )
+		{
+			return true;
+		}
+
+		pollfd pollEntry = { stdoutPipe, POLLIN, 0 };
+		const int ready = poll( &pollEntry, 1, static_cast<int>( remainingMs ) );
+		if( ready < 0 )
+		{
+			if( errno == EINTR )
+			{
+				continue;
+			}
+			CCP_LOGWARN( "Failed to wait for clipboard tool output: %s", strerror( errno ) );
+			return false;
+		}
+		if( ready == 0 )
+		{
+			return true;
+		}
+
+		const ssize_t bytesRead = read( stdoutPipe, buffer.data(), buffer.size() );
+		if( bytesRead < 0 )
+		{
+			if( errno == EINTR )
+			{
+				continue;
+			}
+			CCP_LOGWARN( "Failed to read clipboard tool output: %s", strerror( errno ) );
+			return false;
+		}
+		if( bytesRead == 0 )
+		{
+			return true;
+		}
+		output->append( buffer.data(), static_cast<size_t>( bytesRead ) );
+	}
 }
 
 /*
@@ -116,144 +295,69 @@ ToolResult RunTool( const Command& command, const std::string* input, std::strin
 {
 	int inPipe[2] = { -1, -1 };
 	int outPipe[2] = { -1, -1 };
-	if( ( input && pipe2( inPipe, O_CLOEXEC ) != 0 ) || ( output && pipe2( outPipe, O_CLOEXEC ) != 0 ) )
+	const bool isInPipeFailed = input && pipe2( inPipe, O_CLOEXEC ) != 0;
+	const bool isOutPipeFailed = !isInPipeFailed && output && pipe2( outPipe, O_CLOEXEC ) != 0;
+	if( isInPipeFailed || isOutPipeFailed )
 	{
-		for( int fd : { inPipe[0], inPipe[1], outPipe[0], outPipe[1] } )
+		for( int fileDescriptor : { inPipe[0], inPipe[1], outPipe[0], outPipe[1] } )
 		{
-			if( fd >= 0 )
-			{
-				close( fd );
-			}
+			CloseDescriptor( fileDescriptor );
 		}
-		return ToolResult::Failed;
+		return ToolResult::FAILED;
 	}
-
-	posix_spawn_file_actions_t actions;
-	posix_spawn_file_actions_init( &actions );
-	if( input )
-	{
-		posix_spawn_file_actions_adddup2( &actions, inPipe[0], STDIN_FILENO );
-	}
-	else
-	{
-		posix_spawn_file_actions_addopen( &actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0 );
-	}
-	if( output )
-	{
-		posix_spawn_file_actions_adddup2( &actions, outPipe[1], STDOUT_FILENO );
-	}
-	else
-	{
-		// wl-copy and xclip leave a background process serving the clipboard; it must not
-		// inherit anything we wait on.
-		posix_spawn_file_actions_addopen( &actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0 );
-	}
-	posix_spawn_file_actions_addopen( &actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0 );
 
 	pid_t pid = 0;
-	const int spawnResult = posix_spawnp( &pid, command[0], &actions, nullptr, const_cast<char* const*>( command.data() ), environ );
-	posix_spawn_file_actions_destroy( &actions );
+	const int spawnResult = SpawnTool( command, inPipe[0], outPipe[1], &pid );
 
-	if( input )
-	{
-		close( inPipe[0] );
-	}
-	if( output )
-	{
-		close( outPipe[1] );
-	}
+	// The child has its own copies of these ends now
+	CloseDescriptor( inPipe[0] );
+	CloseDescriptor( outPipe[1] );
 
 	if( spawnResult != 0 )
 	{
-		if( input )
-		{
-			close( inPipe[1] );
-		}
-		if( output )
-		{
-			close( outPipe[0] );
-		}
-		return spawnResult == ENOENT ? ToolResult::NotFound : ToolResult::Failed;
+		CloseDescriptor( inPipe[1] );
+		CloseDescriptor( outPipe[0] );
+		return spawnResult == ENOENT ? ToolResult::NOT_FOUND : ToolResult::FAILED;
 	}
 
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds( TOOL_TIMEOUT_MS );
 
+	bool isStreamOk = true;
 	if( input )
 	{
-		// Clipboard text is small enough that a blocking write cannot deadlock against the
-		// tool, which reads all of its input before doing anything else.
-		const char* data = input->data();
-		size_t remaining = input->size();
-		while( remaining > 0 )
-		{
-			const ssize_t written = write( inPipe[1], data, remaining );
-			if( written < 0 )
-			{
-				if( errno == EINTR )
-				{
-					continue;
-				}
-				break;
-			}
-			data += written;
-			remaining -= size_t( written );
-		}
-		close( inPipe[1] );
+		isStreamOk = WriteToolInput( inPipe[1], *input );
+		CloseDescriptor( inPipe[1] );
 	}
-
 	if( output )
 	{
-		char buffer[4096];
-		while( true )
-		{
-			const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>( deadline - std::chrono::steady_clock::now() ).count();
-			if( remainingMs <= 0 )
-			{
-				break;
-			}
-			pollfd pfd = { outPipe[0], POLLIN, 0 };
-			const int ready = poll( &pfd, 1, int( remainingMs ) );
-			if( ready < 0 && errno == EINTR )
-			{
-				continue;
-			}
-			if( ready <= 0 )
-			{
-				break;
-			}
-			const ssize_t bytes = read( outPipe[0], buffer, sizeof( buffer ) );
-			if( bytes < 0 && errno == EINTR )
-			{
-				continue;
-			}
-			if( bytes <= 0 )
-			{
-				break;
-			}
-			output->append( buffer, size_t( bytes ) );
-		}
-		close( outPipe[0] );
+		isStreamOk = ReadToolOutput( outPipe[0], deadline, output ) && isStreamOk;
+		CloseDescriptor( outPipe[0] );
 	}
 
-	return WaitForTool( pid, deadline );
+	const ToolResult result = WaitForTool( pid, deadline );
+	if( result == ToolResult::OK && !isStreamOk )
+	{
+		return ToolResult::FAILED;
+	}
+	return result;
 }
 
 BlueClipboard::OperationResult GetUtf8( std::string& data )
 {
-	auto commands = GetPasteCommands();
+	const auto commands = GetPasteCommands();
 	for( const auto& command : commands )
 	{
 		std::string text;
 		switch( RunTool( command, nullptr, &text ) )
 		{
-		case ToolResult::Ok:
+		case ToolResult::OK:
 			data = std::move( text );
 			return BlueClipboard::CLIPBOARD_OK;
-		case ToolResult::Failed:
+		case ToolResult::FAILED:
 			// The tool works but the clipboard holds nothing representable as text, matching
 			// what Windows and macOS report for an empty or non-text clipboard.
 			return BlueClipboard::CLIPBOARD_INCOMPATIBLE_FORMAT;
-		case ToolResult::NotFound:
+		case ToolResult::NOT_FOUND:
 			break;
 		}
 	}
@@ -262,16 +366,16 @@ BlueClipboard::OperationResult GetUtf8( std::string& data )
 
 BlueClipboard::OperationResult SetUtf8( const std::string& data )
 {
-	auto commands = GetCopyCommands();
+	const auto commands = GetCopyCommands();
 	for( const auto& command : commands )
 	{
 		switch( RunTool( command, &data, nullptr ) )
 		{
-		case ToolResult::Ok:
+		case ToolResult::OK:
 			return BlueClipboard::CLIPBOARD_OK;
-		case ToolResult::Failed:
+		case ToolResult::FAILED:
 			return BlueClipboard::CLIPBOARD_FAILURE;
-		case ToolResult::NotFound:
+		case ToolResult::NOT_FOUND:
 			break;
 		}
 	}
@@ -287,7 +391,7 @@ BlueClipboard::OperationResult BlueClipboard::GetData( std::string& data ) const
 BlueClipboard::OperationResult BlueClipboard::GetData( std::wstring& data ) const
 {
 	std::string utf8;
-	auto result = GetUtf8( utf8 );
+	const auto result = GetUtf8( utf8 );
 	if( result == CLIPBOARD_OK )
 	{
 		// Widens byte by byte, so this is correct for ASCII only.

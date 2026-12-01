@@ -30,8 +30,12 @@ static HINSTANCE s_instance = NULL;
 #elif __APPLE__
 #include <fcntl.h>
 #elif __linux__
+#include <cerrno>
+#include <cstring>
 #include <fcntl.h>
 #include <sys/file.h>
+#else
+#error "Unsupported platform"
 #endif
 
 // The templated container classes need special treatment here. Generally
@@ -93,6 +97,81 @@ MAP_FUNCTION("GetBranch", PyGetVersionBranch, "Reports the branch of the blue li
 //--------------------------------------------------------------------
 namespace
 {
+
+#if __linux__
+/*
+	Closes a file descriptor on an error path. errno is preserved so the caller can still report the
+	original failure, which matters more than a failure to close.
+*/
+void CloseAfterError( int fileDescriptor )
+{
+	const int originalError = errno;
+	if( close( fileDescriptor ) != 0 )
+	{
+		CCP_LOGWARN( "Failed to close file descriptor %d: %s", fileDescriptor, strerror( errno ) );
+	}
+	errno = originalError;
+}
+
+/*
+	Opens a file for reading under a shared lock and reports its size.
+	Returns the file descriptor, or -1 with errno set on failure.
+*/
+int OpenLockedForReading( const char* path, off_t* fileSize )
+{
+	const int fileDescriptor = open( path, O_RDONLY );
+	if( fileDescriptor < 0 )
+	{
+		return -1;
+	}
+	if( flock( fileDescriptor, LOCK_SH ) != 0 )
+	{
+		CloseAfterError( fileDescriptor );
+		return -1;
+	}
+
+	const off_t size = lseek( fileDescriptor, 0, SEEK_END );
+	if( size < 0 )
+	{
+		CloseAfterError( fileDescriptor );
+		return -1;
+	}
+	if( lseek( fileDescriptor, 0, SEEK_SET ) != 0 )
+	{
+		CloseAfterError( fileDescriptor );
+		return -1;
+	}
+
+	*fileSize = size;
+	return fileDescriptor;
+}
+
+/*
+	Opens a file for writing under an exclusive lock, creating it if needed, and empties it.
+	Returns the file descriptor, or -1 with errno set on failure.
+*/
+int OpenLockedForWriting( const char* path )
+{
+	const int fileDescriptor = open( path, O_WRONLY | O_CREAT, S_IRUSR | S_IWUSR );
+	if( fileDescriptor < 0 )
+	{
+		return -1;
+	}
+	if( flock( fileDescriptor, LOCK_EX ) != 0 )
+	{
+		CloseAfterError( fileDescriptor );
+		return -1;
+	}
+
+	// Truncate only once the exclusive lock is held, so readers never see a half-emptied file
+	if( ftruncate( fileDescriptor, 0 ) != 0 )
+	{
+		CloseAfterError( fileDescriptor );
+		return -1;
+	}
+	return fileDescriptor;
+}
+#endif
 
 PyObject* PyAtomicFileRead(PyObject *self, PyObject* args)
 {
@@ -213,55 +292,56 @@ HERR:
 	}
 	return r.Detach();
 #elif __linux__
-	wchar_t* tmp = PyUnicode_AsWideCharString( ufn.o, nullptr );
-	if( !tmp )
+	wchar_t* wideFilename = PyUnicode_AsWideCharString( ufn.o, nullptr );
+	if( !wideFilename )
 	{
 		return nullptr;
 	}
-	CW2A filenameStr( tmp );
-	PyMem_Free( tmp );
-	int f;
-	long fileSize;
+	CW2A narrowFilename( wideFilename );
+	PyMem_Free( wideFilename );
+
+	int fileDescriptor = -1;
+	off_t fileSize = 0;
 	{
-		Ccp::PyAllowThreads _allow;
-		f = open( filenameStr, O_RDONLY );
-
-		if( ( f >= 0 ) && ( flock( f, LOCK_SH ) != 0 ) )
-		{
-			const int err = errno;
-			close( f );
-			errno = err;
-			f = -1;
-		}
-
-		if( f >= 0 )
-		{
-			fileSize = lseek( f, 0, SEEK_END );
-			lseek( f, 0, SEEK_SET );
-		}
+		Ccp::PyAllowThreads allowThreads;
+		fileDescriptor = OpenLockedForReading( narrowFilename, &fileSize );
 	}
-	if( f < 0 )
+	if( fileDescriptor < 0 )
 	{
-		return PyErr_SetFromErrnoWithFilename( PyExc_OSError, filenameStr );
+		return PyErr_SetFromErrnoWithFilename( PyExc_OSError, narrowFilename );
 	}
 
-	BluePy r( PyBytes_FromStringAndSize( nullptr, Py_ssize_t( fileSize ) ) );
-	if( !r )
+	BluePy contents( PyBytes_FromStringAndSize( nullptr, static_cast<Py_ssize_t>( fileSize ) ) );
+	if( !contents )
 	{
-		close( f );
+		CloseAfterError( fileDescriptor );
 		return nullptr;
 	}
-	ssize_t bytes;
+	char* destination = PyBytes_AsString( contents );
+	if( !destination )
 	{
-		Ccp::PyAllowThreads _allow;
-		bytes = read( f, PyBytes_AsString( r ), fileSize );
-		close( f );
+		CloseAfterError( fileDescriptor );
+		return nullptr;
 	}
-	if( long( bytes ) < fileSize )
+
+	ssize_t bytesRead = 0;
+	int closeResult = 0;
 	{
-		return PyErr_SetString( PyExc_RuntimeError, "Read short file" ), nullptr;
+		Ccp::PyAllowThreads allowThreads;
+		bytesRead = read( fileDescriptor, destination, static_cast<size_t>( fileSize ) );
+		closeResult = close( fileDescriptor );
 	}
-	return r.Detach();
+	if( closeResult != 0 )
+	{
+		// The file was only read, so its contents are unaffected
+		CCP_LOGWARN( "Failed to close %s after reading: %s", static_cast<const char*>( narrowFilename ), strerror( errno ) );
+	}
+	if( bytesRead < fileSize )
+	{
+		PyErr_SetString( PyExc_RuntimeError, "Read short file" );
+		return nullptr;
+	}
+	return contents.Detach();
 #else
 #error PyAtomicFileRead implementation missing
 #endif
@@ -283,7 +363,7 @@ PyObject* PyAtomicFileWrite(PyObject *self, PyObject* args)
 
 #if _WIN32
 
-//	Py_ssize_t segcount;
+	//	Py_ssize_t segcount;
 	HANDLE h;
 	wchar_t* fileName = PyUnicode_AsWideCharString( ufn, NULL );
 	{
@@ -357,40 +437,40 @@ HERR:
 	Py_RETURN_NONE;
 
 #elif __linux__
-	wchar_t* fileName = PyUnicode_AsWideCharString( ufn, nullptr );
-	if( !fileName )
+	wchar_t* wideFilename = PyUnicode_AsWideCharString( ufn, nullptr );
+	if( !wideFilename )
 	{
 		return nullptr;
 	}
-	CW2A filenameStr( fileName );
-	PyMem_Free( fileName );
-	int f;
-	{
-		Ccp::PyAllowThreads _allow;
-		f = open( filenameStr, O_WRONLY | O_CREAT, S_IRUSR | S_IWUSR );
+	CW2A narrowFilename( wideFilename );
+	PyMem_Free( wideFilename );
 
-		// Truncate only once the exclusive lock is held, so readers never see a half-emptied file
-		if( ( f >= 0 ) && ( flock( f, LOCK_EX ) != 0 || ftruncate( f, 0 ) != 0 ) )
-		{
-			const int err = errno;
-			close( f );
-			errno = err;
-			f = -1;
-		}
-	}
-	if( f < 0 )
+	int fileDescriptor = -1;
 	{
-		return PyErr_SetFromErrnoWithFilename( PyExc_OSError, filenameStr );
+		Ccp::PyAllowThreads allowThreads;
+		fileDescriptor = OpenLockedForWriting( narrowFilename );
 	}
-	ON_BLOCK_EXIT( [&] { close( f ); } );
-	ssize_t written;
+	if( fileDescriptor < 0 )
 	{
-		Ccp::PyAllowThreads _allow;
-		written = write( f, buffer.buf, buffer.len );
+		return PyErr_SetFromErrnoWithFilename( PyExc_OSError, narrowFilename );
 	}
-	if( written != buffer.len )
+
+	ssize_t bytesWritten = 0;
+	int closeResult = 0;
 	{
-		return PyErr_SetString( PyExc_IOError, "Wrote short file" ), nullptr;
+		Ccp::PyAllowThreads allowThreads;
+		bytesWritten = write( fileDescriptor, buffer.buf, static_cast<size_t>( buffer.len ) );
+		closeResult = close( fileDescriptor );
+	}
+	if( bytesWritten != buffer.len )
+	{
+		PyErr_SetString( PyExc_IOError, "Wrote short file" );
+		return nullptr;
+	}
+	if( closeResult != 0 )
+	{
+		// The data may not have reached the file, so this is a failed write
+		return PyErr_SetFromErrnoWithFilename( PyExc_OSError, narrowFilename );
 	}
 	Py_RETURN_NONE;
 #else

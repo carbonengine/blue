@@ -1,13 +1,14 @@
-// Copyright © 2015 CCP ehf.
+// Copyright © 2026 CCP ehf.
 
 #include "StdAfx.h"
 #include "BlueSysInfo.h"
 #include "pdm.h"
 
 #include <algorithm>
-#include <sstream>
-#include <fstream>
+#include <charconv>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 
 #include <netdb.h>
 #include <unistd.h>
@@ -27,6 +28,30 @@ std::string GetHomeDirectory()
 {
 	const char* home = std::getenv( "HOME" );
 	return home ? std::string( home ) : std::string();
+}
+
+/*
+	Parses a decimal integer, ignoring leading whitespace. Returns the fallback if the text does
+	not start with a number.
+*/
+int ParseInteger( const std::string& text, int fallback )
+{
+	const auto start = text.find_first_not_of( " \t" );
+	if( start == std::string::npos )
+	{
+		return fallback;
+	}
+
+	int value = 0;
+	const char* begin = text.data() + start;
+	const char* end = text.data() + text.size();
+	const auto result = std::from_chars( begin, end, value );
+	return result.ec == std::errc() ? value : fallback;
+}
+
+bool IsLowerCaseHexDigit( char character )
+{
+	return ( character >= '0' && character <= '9' ) || ( character >= 'a' && character <= 'f' );
 }
 
 /*
@@ -131,7 +156,7 @@ int ReadCpuInfoField( const std::string& field, int fallback )
 	std::string line;
 	while( std::getline( cpuInfo, line ) )
 	{
-		auto colon = line.find( ':' );
+		const auto colon = line.find( ':' );
 		if( colon == std::string::npos )
 		{
 			continue;
@@ -140,14 +165,7 @@ int ReadCpuInfoField( const std::string& field, int fallback )
 		key.erase( key.find_last_not_of( " \t" ) + 1 );
 		if( key == field )
 		{
-			try
-			{
-				return std::stoi( line.substr( colon + 1 ) );
-			}
-			catch( const std::exception& )
-			{
-				return fallback;
-			}
+			return ParseInteger( line.substr( colon + 1 ), fallback );
 		}
 	}
 	return fallback;
@@ -245,9 +263,9 @@ std::string BlueSysInfo::GetMachineUuid() const
 
 		// A valid ID is 32 lower case hex characters. Anything else, including the literal
 		// "uninitialized" written during first boot, is not a usable machine ID.
-		const bool valid = id.size() == 32 &&
-			std::all_of( id.begin(), id.end(), []( char c ) { return ( c >= '0' && c <= '9' ) || ( c >= 'a' && c <= 'f' ); } );
-		if( valid )
+		const bool isHex = std::all_of( id.begin(), id.end(), IsLowerCaseHexDigit );
+		const bool isValid = id.size() == 32 && isHex;
+		if( isValid )
 		{
 			return id;
 		}
@@ -353,23 +371,21 @@ BlueSysInfoOs::BlueSysInfoOs()
 	std::string lineEntry;
 	while( std::getline( osReleaseInfoFile, lineEntry ) )
 	{
-		auto position = lineEntry.find( "=" );
-		auto key = lineEntry.substr( 0, position );
-		auto value = lineEntry.substr( position + 1 );
+		const auto position = lineEntry.find( "=" );
+		const auto key = lineEntry.substr( 0, position );
+		const auto value = lineEntry.substr( position + 1 );
 
 		if( key == "VERSION" )
 		{
-			auto semanticVersionSize = value.find( " " );
-			std::string semanticVersionString = value.substr( 1, semanticVersionSize - 1 ); // Offset by 1 to ignore leading "
+			const auto versionEnd = value.find( " " );
+			std::string semanticVersionString = value.substr( 1, versionEnd - 1 ); // Offset by 1 to ignore leading "
 
-			std::stringstream ss;
-
-			ss << semanticVersionString;
+			std::istringstream versionStream( semanticVersionString );
 
 			std::vector<std::string> version;
 
 			std::string token;
-			while( std::getline( ss, token, '.' ) )
+			while( std::getline( versionStream, token, '.' ) )
 			{
 				version.push_back( token );
 			}
@@ -377,22 +393,16 @@ BlueSysInfoOs::BlueSysInfoOs()
 			if( version.empty() )
 			{
 				// Failed to retrieve version info from file
-				osReleaseInfoFile.close();
-
 				return;
 			}
 
-			m_majorVersion = atoi( version.at( 0 ).c_str() );
-			m_minorVersion = version.size() > 1 ? atoi( version.at( 1 ).c_str() ) : 0;
-			m_buildNumber = version.size() > 2 ? atoi( version.at( 2 ).c_str() ) : 0;
-
-			osReleaseInfoFile.close();
+			m_majorVersion = ParseInteger( version.at( 0 ), 0 );
+			m_minorVersion = version.size() > 1 ? ParseInteger( version.at( 1 ), 0 ) : 0;
+			m_buildNumber = version.size() > 2 ? ParseInteger( version.at( 2 ), 0 ) : 0;
 
 			return;
 		}
 	}
-
-	osReleaseInfoFile.close();
 }
 
 BlueSysInfoMemory::BlueSysInfoMemory()
@@ -400,8 +410,8 @@ BlueSysInfoMemory::BlueSysInfoMemory()
 	CcpProcessMemoryInfo info;
 	if( CcpGetProcessMemoryInfo( info ) )
 	{
-		m_workingSet = uint64_t( info.workingSetSize );
-		m_pageFile = uint64_t( info.pageFileUsage );
+		m_workingSet = static_cast<uint64_t>( info.workingSetSize );
+		m_pageFile = static_cast<uint64_t>( info.pageFileUsage );
 	}
 
 	m_totalPhysical = 0;
@@ -417,25 +427,26 @@ BlueSysInfoMemory::BlueSysInfoMemory()
 	std::string lineEntry;
 	while( std::getline( memInfoFile, lineEntry ) )
 	{
-		std::stringstream ss;
-		ss << lineEntry;
+		std::istringstream lineStream( lineEntry );
 
 		std::string entryId;
-		ss >> entryId;
+		lineStream >> entryId;
 
 		if( entryId == "MemTotal:" )
 		{
-			uint64_t totalPhysicalKb;
-			ss >> totalPhysicalKb;
-			m_totalPhysical = totalPhysicalKb * 1024;
+			uint64_t totalPhysicalKb = 0;
+			if( lineStream >> totalPhysicalKb )
+			{
+				m_totalPhysical = totalPhysicalKb * 1024;
+			}
 		}
 		else if( entryId == "MemAvailable:" )
 		{
-			uint64_t availablePhysicalKb;
-			ss >> availablePhysicalKb;
-			m_availablePhysical = availablePhysicalKb * 1024;
+			uint64_t availablePhysicalKb = 0;
+			if( lineStream >> availablePhysicalKb )
+			{
+				m_availablePhysical = availablePhysicalKb * 1024;
+			}
 		}
 	}
-
-	memInfoFile.close();
 }

@@ -2,7 +2,7 @@
 
 #if __linux__
 
-#include <errormessage.h>
+#include "errormessage.h"
 
 #include <cstdlib>
 #include <map>
@@ -24,7 +24,7 @@ protected:
 			{
 				m_saved[name] = value;
 			}
-			unsetenv( name );
+			ASSERT_EQ( unsetenv( name ), 0 ) << name;
 		}
 	}
 
@@ -32,14 +32,14 @@ protected:
 	{
 		for( const char* name : LOCALE_VARIABLES )
 		{
-			auto saved = m_saved.find( name );
+			const auto saved = m_saved.find( name );
 			if( saved != m_saved.end() )
 			{
-				setenv( name, saved->second.c_str(), 1 );
+				EXPECT_EQ( setenv( name, saved->second.c_str(), 1 ), 0 ) << name;
 			}
 			else
 			{
-				unsetenv( name );
+				EXPECT_EQ( unsetenv( name ), 0 ) << name;
 			}
 		}
 	}
@@ -56,54 +56,54 @@ TEST_F( LinuxLanguageCodeTest, DefaultsToEnglishWithoutLocale )
 
 TEST_F( LinuxLanguageCodeTest, ReadsLang )
 {
-	setenv( "LANG", "fr_FR.UTF-8", 1 );
+	ASSERT_EQ( setenv( "LANG", "fr_FR.UTF-8", 1 ), 0 );
 	EXPECT_EQ( GetOSLanguageCode(), "fr" );
 }
 
 TEST_F( LinuxLanguageCodeTest, LcAllOverridesLang )
 {
-	setenv( "LANG", "fr_FR.UTF-8", 1 );
-	setenv( "LC_ALL", "de_DE.UTF-8", 1 );
+	ASSERT_EQ( setenv( "LANG", "fr_FR.UTF-8", 1 ), 0 );
+	ASSERT_EQ( setenv( "LC_ALL", "de_DE.UTF-8", 1 ), 0 );
 	EXPECT_EQ( GetOSLanguageCode(), "de" );
 }
 
 TEST_F( LinuxLanguageCodeTest, LcMessagesOverridesLang )
 {
-	setenv( "LANG", "en_US.UTF-8", 1 );
-	setenv( "LC_MESSAGES", "ja_JP.UTF-8", 1 );
+	ASSERT_EQ( setenv( "LANG", "en_US.UTF-8", 1 ), 0 );
+	ASSERT_EQ( setenv( "LC_MESSAGES", "ja_JP.UTF-8", 1 ), 0 );
 	EXPECT_EQ( GetOSLanguageCode(), "ja" );
 }
 
 TEST_F( LinuxLanguageCodeTest, LanguageListUsesFirstSupportedEntry )
 {
-	setenv( "LANGUAGE", "is:ru:en", 1 );
-	setenv( "LANG", "de_DE.UTF-8", 1 );
+	ASSERT_EQ( setenv( "LANGUAGE", "is:ru:en", 1 ), 0 );
+	ASSERT_EQ( setenv( "LANG", "de_DE.UTF-8", 1 ), 0 );
 	EXPECT_EQ( GetOSLanguageCode(), "ru" );
 }
 
 TEST_F( LinuxLanguageCodeTest, HandlesModifiersAndCase )
 {
-	setenv( "LANG", "ES_es@euro", 1 );
+	ASSERT_EQ( setenv( "LANG", "ES_es@euro", 1 ), 0 );
 	EXPECT_EQ( GetOSLanguageCode(), "es" );
 }
 
 TEST_F( LinuxLanguageCodeTest, CLocaleIsEnglish )
 {
-	setenv( "LC_ALL", "C", 1 );
-	setenv( "LANG", "ko_KR.UTF-8", 1 );
+	ASSERT_EQ( setenv( "LC_ALL", "C", 1 ), 0 );
+	ASSERT_EQ( setenv( "LANG", "ko_KR.UTF-8", 1 ), 0 );
 	EXPECT_EQ( GetOSLanguageCode(), "en" );
 }
 
 TEST_F( LinuxLanguageCodeTest, UnsupportedLanguageIsEnglish )
 {
-	setenv( "LANG", "is_IS.UTF-8", 1 );
+	ASSERT_EQ( setenv( "LANG", "is_IS.UTF-8", 1 ), 0 );
 	EXPECT_EQ( GetOSLanguageCode(), "en" );
 }
 
 TEST_F( LinuxLanguageCodeTest, EmptyVariableIsIgnored )
 {
-	setenv( "LC_ALL", "", 1 );
-	setenv( "LANG", "zh_CN.UTF-8", 1 );
+	ASSERT_EQ( setenv( "LC_ALL", "", 1 ), 0 );
+	ASSERT_EQ( setenv( "LANG", "zh_CN.UTF-8", 1 ), 0 );
 	EXPECT_EQ( GetOSLanguageCode(), "zh" );
 }
 

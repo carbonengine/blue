@@ -2216,10 +2216,10 @@ void BlueOS::CaptureLogCountsToStats()
 
 void BlueOS::ShowErrorMessageBox( const wchar_t* title, const wchar_t* message )
 {
-#ifdef _WIN32
+#if _WIN32
 	MessageBoxW( nullptr, message, title, MB_ICONSTOP );
-#elif defined(__APPLE__)
-    CFStringEncoding encoding = (CFByteOrderLittleEndian == CFByteOrderGetCurrent()) ? kCFStringEncodingUTF32LE : kCFStringEncodingUTF32BE;
+#elif __APPLE__
+	CFStringEncoding encoding = (CFByteOrderLittleEndian == CFByteOrderGetCurrent()) ? kCFStringEncodingUTF32LE : kCFStringEncodingUTF32BE;
 
     CFStringRef titleRef = CFStringCreateWithBytes( nullptr, reinterpret_cast<const UInt8*>( title ), wcslen( title ) * sizeof( wchar_t ), encoding, false );
     CFStringRef messageRef = CFStringCreateWithBytes( nullptr, reinterpret_cast<const UInt8*>( message ), wcslen( message ) * sizeof( wchar_t ), encoding, false );
@@ -2230,8 +2230,12 @@ void BlueOS::ShowErrorMessageBox( const wchar_t* title, const wchar_t* message )
 
 	CFRelease( titleRef );
 	CFRelease( messageRef );
-#elif defined(__linux__)
-	DisplayUtf8ErrorMessageBox( WideToUTF8( title ).c_str(), WideToUTF8( message ).c_str() );
+#elif __linux__
+	const std::string utf8Title = WideToUTF8( title );
+	const std::string utf8Message = WideToUTF8( message );
+	DisplayUtf8ErrorMessageBox( utf8Title.c_str(), utf8Message.c_str() );
+#else
+#error "Unsupported platform"
 #endif
 }
 

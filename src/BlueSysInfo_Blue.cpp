@@ -97,8 +97,7 @@ const Be::ClassInfo* BlueSysInfoCpu::ExposeToBlue()
 	EXPOSURE_END()
 }
 
-const Be::VarChooser BlueSysInfoOs_Platform_Chooser[] =
-{
+const Be::VarChooser BlueSysInfoOs_Platform_Chooser[] = {
 	{ "WINDOWS", BeCast( BlueSysInfoOs::WINDOWS ), "Windows" },
 	{ "OSX", BeCast( BlueSysInfoOs::OSX ), "OSX" },
 	{ "LINUX", BeCast( BlueSysInfoOs::LINUX ), "LINUX" },

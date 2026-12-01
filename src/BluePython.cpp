@@ -1371,11 +1371,11 @@ bool BluePyOS::SendEvent(
 	)
 {
 	bool ret;
-        va_list vargs;
-	va_start(vargs, format);
+	va_list vargs;
+	va_start( vargs, format );
 	ret = DispatchEvent(
-		caller, context, eventName, pRetval, format, vargs, false);
-	va_end(vargs);
+		caller, context, eventName, pRetval, format, vargs, false );
+	va_end( vargs );
 
 	return ret;
 }
@@ -1394,10 +1394,10 @@ bool BluePyOS::PostEvent(
 {
 	bool ret;
 	va_list vargs;
-	va_start(vargs, format);
+	va_start( vargs, format );
 	ret = DispatchEvent(
-		caller, context, eventName, NULL, format, vargs, true);
-	va_end(vargs);
+		caller, context, eventName, nullptr, format, vargs, true );
+	va_end( vargs );
 
 	return ret;
 }

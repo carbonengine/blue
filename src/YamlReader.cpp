@@ -59,7 +59,7 @@ YamlReader::YamlReader() :
 	m_locale( _create_locale( LC_ALL, "en_US" ) )
 #elif __APPLE__ || __linux__
 	,
-	m_locale( newlocale(LC_ALL_MASK, "C", 0 ) )
+	m_locale( newlocale( LC_ALL_MASK, "C", 0 ) )
 #else
 #error "Unsupported platform"
 #endif
@@ -499,7 +499,7 @@ void YamlReader::ReadValueImpl( T& dst )
 #elif __APPLE__
 		dst = atoi_l( (const char*)m_event->data.scalar.value, m_locale );
 #elif __linux__
-		dst = atoi( (const char*)m_event->data.scalar.value );
+		dst = atoi( reinterpret_cast<const char*>( m_event->data.scalar.value ) );
 #else
 #error "Unsupported platform"
 #endif
@@ -639,7 +639,7 @@ void YamlReader::ReadValue( double& dst )
 #elif __APPLE__
 		dst = atof_l( (const char*)m_event->data.scalar.value, m_locale);
 #elif __linux__
-		dst = strtod_l( (const char*)m_event->data.scalar.value, NULL, m_locale );
+		dst = strtod_l( reinterpret_cast<const char*>( m_event->data.scalar.value ), nullptr, m_locale );
 #else
 #error "Unsupported platform"
 #endif
@@ -699,7 +699,8 @@ void YamlReader::ReadFloatArray( float* values, size_t count )
 #elif __APPLE__
 				values[i] = (float)atof_l( (const char*)m_event->data.scalar.value, m_locale );
 #elif __linux__
-				values[i] = strtod_l( (const char*)m_event->data.scalar.value, NULL, m_locale );
+				const char* text = reinterpret_cast<const char*>( m_event->data.scalar.value );
+				values[i] = static_cast<float>( strtod_l( text, nullptr, m_locale ) );
 #else
 #error "Unsupported platform"
 #endif
