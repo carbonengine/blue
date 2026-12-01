@@ -1383,8 +1383,12 @@ bool BluePyOS::SendEvent(
 	}
 	else
 	{
+		// Pass a valid va_list: on arm64 (AAPCS64) va_list is a struct and NULL does not convert.
+		va_list vargs;
+		va_start(vargs, format);
 		ret = DispatchEvent(
-			caller, context, eventName, pRetval, format, NULL, false);
+			caller, context, eventName, pRetval, format, vargs, false);
+		va_end(vargs);
 	}
 
 	return ret;
@@ -1415,8 +1419,12 @@ bool BluePyOS::PostEvent(
 	}
 	else
 	{
+		// Pass a valid va_list: on arm64 (AAPCS64) va_list is a struct and NULL does not convert.
+		va_list vargs;
+		va_start(vargs, format);
 		ret = DispatchEvent(
-			caller, context, eventName,  NULL, NULL, NULL, true);
+			caller, context, eventName,  NULL, NULL, vargs, true);
+		va_end(vargs);
 	}
 
 	return ret;
