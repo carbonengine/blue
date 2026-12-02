@@ -19,6 +19,8 @@
 #include <thread>
 #include <vector>
 
+#include "IBluePython.h"
+
 /*
 	Linux has no system clipboard API: the clipboard belongs to the display server (Wayland or X11)
 	and talking to it directly would mean linking against a windowing library. Instead we use the
@@ -28,27 +30,84 @@
 		X11:     xclip or xsel
 
 	Text is exchanged as UTF-8; the wide string overloads convert to and from UTF-32 wchar_t.
+
+	NOTE: Running a clipboard tool takes a few milliseconds, and up to CLIPBOARD_TOOL_TIMEOUT_MS if
+	the clipboard owner does not answer. So that this does not stall other tasklets, a caller in
+	a tasklet that is allowed to yield waits by yielding to them until the next frame instead of
+	blocking the thread (see WaitPolicy). This introduces a yield into the clipboard
+	calls, which should be fine, but is different behaviour from Windows and macOS, whose
+	clipboard calls never yield.
 */
 
 namespace
 {
 // A clipboard owner that never answers must not hang the caller
-constexpr int TOOL_TIMEOUT_MS = 2000;
+constexpr int CLIPBOARD_TOOL_TIMEOUT_MS = 2000;
 
-// How often to check whether a tool has exited
-constexpr std::chrono::milliseconds TOOL_POLL_INTERVAL( 1 );
+// How often a caller that can't yield checks whether a tool has exited
+constexpr std::chrono::milliseconds CLIPBOARD_TOOL_POLL_INTERVAL( 1 );
 
 // Exit status used by posix_spawn's child when the program could not be executed
 constexpr int EXIT_NOT_FOUND = 127;
 
 using Command = std::vector<const char*>;
 
-enum class ToolResult
+enum class ClipboardToolResult
 {
 	OK, // Tool ran and succeeded
 	FAILED, // Tool ran but reported an error, e.g. no text on the clipboard
 	NOT_FOUND, // Tool is not installed
+	INTERRUPTED, // The waiting tasklet was killed
+	TIMED_OUT, // Tool did not finish before the deadline and was killed
 };
+
+/*
+	Decides how a clipboard call waits between checks on a running tool, based on the caller.
+	In a tasklet that is allowed to yield, it yields to other tasklets until the next frame; see
+	the NOTE at the top of this file. Callers that can't yield block the thread instead, as on
+	Windows and macOS.
+*/
+class WaitPolicy
+{
+public:
+	WaitPolicy();
+	WaitPolicy( const WaitPolicy& ) = delete;
+	WaitPolicy& operator=( const WaitPolicy& ) = delete;
+
+	// True if the caller is a tasklet that can yield, so waiting yields rather than blocking the thread
+	bool CanYield() const;
+
+	// Waits until the next check: yields the tasklet until the next frame if it can yield,
+	// otherwise sleeps the thread briefly. Returns false if the tasklet was killed while waiting,
+	// in which case a Python exception is set.
+	bool YieldOrSleep() const;
+
+private:
+	bool m_canYield;
+};
+
+WaitPolicy::WaitPolicy() :
+	m_canYield( PyOS && PyOS->CanYield() )
+{
+}
+
+bool WaitPolicy::CanYield() const
+{
+	return m_canYield;
+}
+
+bool WaitPolicy::YieldOrSleep() const
+{
+	if( m_canYield )
+	{
+		return PyOS->Yield();
+	}
+	else
+	{
+		std::this_thread::sleep_for( CLIPBOARD_TOOL_POLL_INTERVAL );
+		return true;
+	}
+}
 
 std::vector<Command> GetPasteCommands()
 {
@@ -99,7 +158,7 @@ void CloseDescriptor( int fileDescriptor )
 /*
 	Kills a tool that missed its deadline and reaps it so it does not linger as a zombie.
 */
-void KillTool( pid_t pid )
+void KillClipboardTool( pid_t pid )
 {
 	if( kill( pid, SIGKILL ) != 0 )
 	{
@@ -112,11 +171,15 @@ void KillTool( pid_t pid )
 	}
 }
 
-ToolResult WaitForTool( pid_t pid, std::chrono::steady_clock::time_point deadline )
+/*
+	Waits for the tool to exit and reaps it. Kills it at the deadline or if the tasklet is killed.
+*/
+ClipboardToolResult WaitForClipboardToolExit( pid_t pid, std::chrono::steady_clock::time_point deadline, const WaitPolicy& waitPolicy )
 {
 	int status = 0;
 	while( true )
 	{
+		// Non-blocking: pid if ended, 0 if running, -1 on error
 		const pid_t result = waitpid( pid, &status, WNOHANG );
 		if( result == pid )
 		{
@@ -124,25 +187,35 @@ ToolResult WaitForTool( pid_t pid, std::chrono::steady_clock::time_point deadlin
 		}
 		if( result < 0 && errno != EINTR )
 		{
-			return ToolResult::FAILED;
+			return ClipboardToolResult::FAILED;
 		}
+
+		// Still running
 		if( std::chrono::steady_clock::now() >= deadline )
 		{
-			KillTool( pid );
-			return ToolResult::FAILED;
+			KillClipboardTool( pid );
+			return ClipboardToolResult::TIMED_OUT;
 		}
-		std::this_thread::sleep_for( TOOL_POLL_INTERVAL );
+		if( !waitPolicy.YieldOrSleep() )
+		{
+			// Tasklet was killed
+			KillClipboardTool( pid );
+			return ClipboardToolResult::INTERRUPTED;
+		}
 	}
 
 	if( !WIFEXITED( status ) )
 	{
-		return ToolResult::FAILED;
+		// Crashed or killed by a signal
+		return ClipboardToolResult::FAILED;
 	}
 	if( WEXITSTATUS( status ) == EXIT_NOT_FOUND )
 	{
-		return ToolResult::NOT_FOUND;
+		// Program couldn't be run
+		return ClipboardToolResult::NOT_FOUND;
 	}
-	return WEXITSTATUS( status ) == 0 ? ToolResult::OK : ToolResult::FAILED;
+	// Non-zero: the tool reported an error, e.g. no text on the clipboard
+	return WEXITSTATUS( status ) == 0 ? ClipboardToolResult::OK : ClipboardToolResult::FAILED;
 }
 
 /*
@@ -187,7 +260,7 @@ int AddStreamActions( int stdinSource, int stdoutTarget, posix_spawn_file_action
 	Starts a tool with the given pipe ends as its stdin and stdout (-1 for /dev/null).
 	Returns 0 on success or an error number.
 */
-int SpawnTool( const Command& command, int stdinSource, int stdoutTarget, pid_t* pid )
+int SpawnClipboardTool( const Command& command, int stdinSource, int stdoutTarget, pid_t* pid )
 {
 	posix_spawn_file_actions_t actions;
 	const int initResult = posix_spawn_file_actions_init( &actions );
@@ -215,7 +288,7 @@ int SpawnTool( const Command& command, int stdinSource, int stdoutTarget, pid_t*
 	Clipboard text is small enough that a blocking write cannot deadlock against the tool,
 	which reads all of its input before doing anything else.
 */
-bool WriteToolInput( int stdinPipe, const std::string& input )
+bool WriteClipboardToolInput( int stdinPipe, const std::string& input )
 {
 	const char* data = input.data();
 	size_t remaining = input.size();
@@ -238,10 +311,11 @@ bool WriteToolInput( int stdinPipe, const std::string& input )
 }
 
 /*
-	Reads the tool's stdout until it closes or the deadline passes. Returns false if reading failed.
-	Running out of time is not reported here; WaitForTool kills the tool and reports it.
+	Reads the tool's stdout until it closes. Returns OK once all output has been read, TIMED_OUT if
+	the deadline passes first, FAILED if reading failed and INTERRUPTED if the waiting tasklet was
+	killed. The caller kills the tool for anything other than OK.
 */
-bool ReadToolOutput( int stdoutPipe, std::chrono::steady_clock::time_point deadline, std::string* output )
+ClipboardToolResult ReadClipboardToolOutput( int stdoutPipe, std::chrono::steady_clock::time_point deadline, const WaitPolicy& waitPolicy, std::string* output )
 {
 	std::array<char, 4096> buffer;
 	while( true )
@@ -250,40 +324,62 @@ bool ReadToolOutput( int stdoutPipe, std::chrono::steady_clock::time_point deadl
 		const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>( timeLeft ).count();
 		if( remainingMs <= 0 )
 		{
-			return true;
+			return ClipboardToolResult::TIMED_OUT;
 		}
 
+		// A yielding caller only checks for output here and waits in YieldOrSleep below instead
+		const int pollTimeoutMs = waitPolicy.CanYield() ? 0 : static_cast<int>( remainingMs );
 		pollfd pollEntry = { stdoutPipe, POLLIN, 0 };
-		const int ready = poll( &pollEntry, 1, static_cast<int>( remainingMs ) );
+		const int ready = poll( &pollEntry, 1, pollTimeoutMs );
 		if( ready < 0 )
 		{
+			// poll failed. EINTR only means a signal interrupted the wait, so try again
 			if( errno == EINTR )
 			{
 				continue;
 			}
 			CCP_LOGWARN( "Failed to wait for clipboard tool output: %s", strerror( errno ) );
-			return false;
+			return ClipboardToolResult::FAILED;
 		}
-		if( ready == 0 )
+		else if( ready == 0 )
 		{
-			return true;
-		}
-
-		const ssize_t bytesRead = read( stdoutPipe, buffer.data(), buffer.size() );
-		if( bytesRead < 0 )
-		{
-			if( errno == EINTR )
+			// No output yet. A yielding caller waits for the next frame and checks again; for a
+			// blocking caller, poll already waited until the deadline
+			if( !waitPolicy.CanYield() )
 			{
-				continue;
+				// The deadline passed while waiting
+				return ClipboardToolResult::TIMED_OUT;
 			}
-			CCP_LOGWARN( "Failed to read clipboard tool output: %s", strerror( errno ) );
-			return false;
+			if( !waitPolicy.YieldOrSleep() )
+			{
+				return ClipboardToolResult::INTERRUPTED;
+			}
 		}
-		if( bytesRead == 0 )
+		else
 		{
-			return true;
+			// The pipe is ready: there is output to read, or the tool closed its end of the pipe
+			const ssize_t bytesRead = read( stdoutPipe, buffer.data(), buffer.size() );
+			if( bytesRead < 0 )
+			{
+				// read failed. EINTR only means a signal interrupted the read, so try again
+				if( errno == EINTR )
+				{
+					continue;
+				}
+				CCP_LOGWARN( "Failed to read clipboard tool output: %s", strerror( errno ) );
+				return ClipboardToolResult::FAILED;
+			}
+			else if( bytesRead == 0 )
+			{
+				// End of output: the tool closed its end of the pipe, so everything has been read
+				return ClipboardToolResult::OK;
+			}
+			else
+			{
+				// Got some output; keep reading until the end
+				output->append( buffer.data(), static_cast<size_t>( bytesRead ) );
+			}
 		}
-		output->append( buffer.data(), static_cast<size_t>( bytesRead ) );
 	}
 }
 
@@ -291,7 +387,7 @@ bool ReadToolOutput( int stdoutPipe, std::chrono::steady_clock::time_point deadl
 	Runs a clipboard tool, optionally writing `input` to its stdin and/or capturing its stdout.
 	posix_spawn is used rather than fork so this is safe in a multi-threaded process.
 */
-ToolResult RunTool( const Command& command, const std::string* input, std::string* output )
+ClipboardToolResult RunClipboardTool( const Command& command, const std::string* input, const WaitPolicy& waitPolicy, std::string* output )
 {
 	int inPipe[2] = { -1, -1 };
 	int outPipe[2] = { -1, -1 };
@@ -303,11 +399,11 @@ ToolResult RunTool( const Command& command, const std::string* input, std::strin
 		{
 			CloseDescriptor( fileDescriptor );
 		}
-		return ToolResult::FAILED;
+		return ClipboardToolResult::FAILED;
 	}
 
 	pid_t pid = 0;
-	const int spawnResult = SpawnTool( command, inPipe[0], outPipe[1], &pid );
+	const int spawnResult = SpawnClipboardTool( command, inPipe[0], outPipe[1], &pid );
 
 	// The child has its own copies of these ends now
 	CloseDescriptor( inPipe[0] );
@@ -317,47 +413,58 @@ ToolResult RunTool( const Command& command, const std::string* input, std::strin
 	{
 		CloseDescriptor( inPipe[1] );
 		CloseDescriptor( outPipe[0] );
-		return spawnResult == ENOENT ? ToolResult::NOT_FOUND : ToolResult::FAILED;
+		return spawnResult == ENOENT ? ClipboardToolResult::NOT_FOUND : ClipboardToolResult::FAILED;
 	}
 
-	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds( TOOL_TIMEOUT_MS );
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds( CLIPBOARD_TOOL_TIMEOUT_MS );
 
-	bool isStreamOk = true;
 	if( input )
 	{
-		isStreamOk = WriteToolInput( inPipe[1], *input );
+		const bool isWriteComplete = WriteClipboardToolInput( inPipe[1], *input );
 		CloseDescriptor( inPipe[1] );
+		if( !isWriteComplete )
+		{
+			// The tool only got part of the text, so don't let it finish
+			KillClipboardTool( pid );
+			return ClipboardToolResult::FAILED;
+		}
 	}
 	if( output )
 	{
-		isStreamOk = ReadToolOutput( outPipe[0], deadline, output ) && isStreamOk;
+		const ClipboardToolResult readResult = ReadClipboardToolOutput( outPipe[0], deadline, waitPolicy, output );
 		CloseDescriptor( outPipe[0] );
+		if( readResult != ClipboardToolResult::OK )
+		{
+			// Don't wait for the tool: its output is incomplete, so whatever it exits with,
+			// the result is the reason reading stopped
+			KillClipboardTool( pid );
+			return readResult;
+		}
 	}
 
-	const ToolResult result = WaitForTool( pid, deadline );
-	if( result == ToolResult::OK && !isStreamOk )
-	{
-		return ToolResult::FAILED;
-	}
-	return result;
+	return WaitForClipboardToolExit( pid, deadline, waitPolicy );
 }
 
 BlueClipboard::OperationResult GetUtf8( std::string& data )
 {
+	const WaitPolicy waitPolicy;
 	const auto commands = GetPasteCommands();
 	for( const auto& command : commands )
 	{
 		std::string text;
-		switch( RunTool( command, nullptr, &text ) )
+		switch( RunClipboardTool( command, nullptr, waitPolicy, &text ) )
 		{
-		case ToolResult::OK:
+		case ClipboardToolResult::OK:
 			data = std::move( text );
 			return BlueClipboard::CLIPBOARD_OK;
-		case ToolResult::FAILED:
+		case ClipboardToolResult::FAILED:
 			// The tool works but the clipboard holds nothing representable as text, matching
 			// what Windows and macOS report for an empty or non-text clipboard.
 			return BlueClipboard::CLIPBOARD_INCOMPATIBLE_FORMAT;
-		case ToolResult::NOT_FOUND:
+		case ClipboardToolResult::INTERRUPTED:
+		case ClipboardToolResult::TIMED_OUT:
+			return BlueClipboard::CLIPBOARD_FAILURE;
+		case ClipboardToolResult::NOT_FOUND:
 			break;
 		}
 	}
@@ -366,16 +473,19 @@ BlueClipboard::OperationResult GetUtf8( std::string& data )
 
 BlueClipboard::OperationResult SetUtf8( const std::string& data )
 {
+	const WaitPolicy waitPolicy;
 	const auto commands = GetCopyCommands();
 	for( const auto& command : commands )
 	{
-		switch( RunTool( command, &data, nullptr ) )
+		switch( RunClipboardTool( command, &data, waitPolicy, nullptr ) )
 		{
-		case ToolResult::OK:
+		case ClipboardToolResult::OK:
 			return BlueClipboard::CLIPBOARD_OK;
-		case ToolResult::FAILED:
+		case ClipboardToolResult::FAILED:
+		case ClipboardToolResult::INTERRUPTED:
+		case ClipboardToolResult::TIMED_OUT:
 			return BlueClipboard::CLIPBOARD_FAILURE;
-		case ToolResult::NOT_FOUND:
+		case ClipboardToolResult::NOT_FOUND:
 			break;
 		}
 	}

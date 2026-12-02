@@ -27,8 +27,12 @@ PyObject* BlueClipboard::PyGetString() const
     case CLIPBOARD_INCOMPATIBLE_FORMAT:
         Py_RETURN_NONE;
     default:
-        PyErr_SetString( PyExc_OSError, "failed to get data from clipboard" );
-        return nullptr;
+		// A tasklet killed while waiting for the clipboard already has its exception set
+		if( !PyErr_Occurred() )
+		{
+			PyErr_SetString( PyExc_OSError, "failed to get data from clipboard" );
+		}
+		return nullptr;
     }
 }
 
@@ -44,8 +48,12 @@ PyObject* BlueClipboard::PyGetUnicode() const
     case CLIPBOARD_INCOMPATIBLE_FORMAT:
         Py_RETURN_NONE;
     default:
-        PyErr_SetString( PyExc_OSError, "failed to get data from clipboard" );
-        return nullptr;
+		// A tasklet killed while waiting for the clipboard already has its exception set
+		if( !PyErr_Occurred() )
+		{
+			PyErr_SetString( PyExc_OSError, "failed to get data from clipboard" );
+		}
+		return nullptr;
     }
 	return nullptr;
 }
@@ -69,7 +77,11 @@ PyObject* BlueClipboard::PySetData( PyObject* data )
 	{
 		Py_RETURN_NONE;
 	}
-        PyErr_SetString( PyExc_OSError, "failed to write data to clipboard" );
+	// A tasklet killed while waiting for the clipboard already has its exception set
+	if( !PyErr_Occurred() )
+	{
+		PyErr_SetString( PyExc_OSError, "failed to write data to clipboard" );
+	}
 	return nullptr;
 }
 
