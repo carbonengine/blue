@@ -1378,6 +1378,11 @@ PyObject* BlueOS::PyGetWallclockTimeNow(PyObject* args)
 	return PyLong_FromLongLong(time);
 }
 
+PyObject* BlueOS::PyGetSystemTimeNow( PyObject* args )
+{
+	return PyLong_FromLongLong( TimeNow() );
+}
+
 PyObject* BlueOS::PyGetSimTime(PyObject* args)
 {
 	return PyLong_FromLongLong(mSimTime);

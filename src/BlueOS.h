@@ -223,6 +223,7 @@ public:
 	PyObject* PyGetTime( PyObject* args );  // TDTODO - Depricate me!
 	PyObject* PyGetWallclockTime( PyObject* args );
 	PyObject* PyGetWallclockTimeNow( PyObject* args );
+	PyObject* PyGetSystemTimeNow( PyObject* args );
 	PyObject* PyGetSimTime( PyObject* args );
 	PyObject* PyGetCycles( PyObject* args );
 	PyObject* PySetTime( PyObject* args );

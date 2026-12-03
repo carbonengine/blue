@@ -418,6 +418,12 @@ const Be::ClassInfo* BlueOS::ExposeToBlue()
 			"Returns real world time, as you would see on a clock on a wall, right now\n" 
 			":rtype: long"
 		)
+		MAP_METHOD_AS_METHOD(
+			"GetSystemTimeNow",
+			PyGetSystemTimeNow,
+			"Returns the operating system's clock right now, in the same units as GetWallclockTimeNow,\n"
+			"without blue's clock smoothing or server time sync\n"
+			":rtype: long" )
 		MAP_METHOD_AS_METHOD
 		(
 			"GetSimTime",

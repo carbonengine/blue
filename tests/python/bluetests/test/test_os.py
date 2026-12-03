@@ -28,3 +28,8 @@ class TestGetExeFilePids(unittest.TestCase):
     def testListsNoDuplicates(self):
         pids = blue.os.GetExeFilePids()
         self.assertEqual(len(pids), len(set(pids)))
+
+
+class TestGetSystemTimeNow(unittest.TestCase):
+    def testIsExposedAndReturnsInt(self):
+        self.assertIsInstance(blue.os.GetSystemTimeNow(), int)
