@@ -261,6 +261,11 @@ class TestMemory(unittest.TestCase):
         memory = blue.sysinfo.GetMemory()
         self.assertLess(memory.availablePhysical, memory.totalPhysical)
 
+    def testPageFaultCountIsPositiveAndDoesNotDecrease(self):
+        before = blue.sysinfo.GetMemory().pageFaultCount
+        self.assertGreater(before, 0)
+        self.assertGreaterEqual(blue.sysinfo.GetMemory().pageFaultCount, before)
+
 
 class TestNetworkAdapters(unittest.TestCase):
     def test_name(self):

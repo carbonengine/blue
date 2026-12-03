@@ -412,6 +412,7 @@ BlueSysInfoMemory::BlueSysInfoMemory()
 	{
 		m_workingSet = static_cast<uint64_t>( info.workingSetSize );
 		m_pageFile = static_cast<uint64_t>( info.pageFileUsage );
+		m_pageFaultCount = static_cast<uint64_t>( info.pageFaultCount );
 	}
 
 	m_totalPhysical = 0;

@@ -166,6 +166,7 @@ const Be::ClassInfo* BlueSysInfoMemory::ExposeToBlue()
 
 		MAP_ATTRIBUTE( "workingSet", m_workingSet, "Process working set size in bytes", Be::READ );
 		MAP_ATTRIBUTE( "pageFile", m_pageFile, "Process page file usage in bytes", Be::READ );
+		MAP_ATTRIBUTE( "pageFaultCount", m_pageFaultCount, "Number of page faults the process has had", Be::READ );
 		MAP_ATTRIBUTE( "totalPhysical", m_totalPhysical, "Total physical memory machine has in bytes", Be::READ );
 		MAP_ATTRIBUTE( "availablePhysical", m_availablePhysical, "Available physical memory in bytes", Be::READ );
     EXPOSURE_END()

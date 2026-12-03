@@ -230,6 +230,7 @@ BlueSysInfoMemory::BlueSysInfoMemory()
     CcpGetProcessMemoryInfo( memInfo);
     m_workingSet = uint64_t( memInfo.workingSetSize );
     m_pageFile = uint64_t( memInfo.pageFileUsage );
+    m_pageFaultCount = static_cast<uint64_t>( memInfo.pageFaultCount );
 
     int64_t memsize = 0;
     size_t size = sizeof( memsize );
