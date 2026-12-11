@@ -17,13 +17,6 @@ namespace
 {
 const int64_t s_startTime = TimeNow();
 
-// Widens byte by byte, as the original Linux code did. Correct for ASCII only.
-// TODO: Use UTF8ToWide once carbon-core's Linux implementation no longer pads its result with NULs.
-std::wstring ToWide( const std::string& text )
-{
-	return std::wstring( text.begin(), text.end() );
-}
-
 std::string GetHomeDirectory()
 {
 	const char* home = std::getenv( "HOME" );
@@ -185,12 +178,12 @@ std::wstring BlueSysInfo::GetUserDocumentsDirectory() const
 	std::error_code error;
 	if( !path.empty() && std::filesystem::is_directory( path, error ) )
 	{
-		return ToWide( path );
+		return UTF8ToWide( path );
 	}
 
 	// Desktop-less systems (servers, containers, CI) often have no Documents folder. Callers expect an
 	// existing, writable directory, so fall back to the home directory as xdg-user-dirs itself does.
-	return ToWide( home );
+	return UTF8ToWide( home );
 }
 
 std::wstring BlueSysInfo::GetSharedApplicationDataDirectory() const
@@ -213,7 +206,7 @@ std::wstring BlueSysInfo::GetSharedApplicationDataDirectory() const
 		}
 		sharedApplicationDataPath = std::string( home ) + "/.local/share";
 	}
-	return ToWide( sharedApplicationDataPath );
+	return UTF8ToWide( sharedApplicationDataPath );
 }
 
 std::wstring BlueSysInfo::GetUserApplicationDataDirectory() const
@@ -278,7 +271,7 @@ std::wstring BlueSysInfo::GetMachineName() const
 	// Short host name, matching GetComputerNameW on Windows and the macOS implementation.
 	std::string host = GetHostName();
 	host = host.substr( 0, host.find( '.' ) );
-	return ToWide( host );
+	return UTF8ToWide( host );
 }
 
 std::wstring BlueSysInfo::GetDomainName() const
@@ -293,7 +286,7 @@ std::wstring BlueSysInfo::GetDomainName() const
 		return {};
 	}
 	const std::string domain = host.substr( firstDot + 1 );
-	return ToWide( domain.substr( 0, domain.find( '.' ) ) );
+	return UTF8ToWide( domain.substr( 0, domain.find( '.' ) ) );
 }
 
 BlueSysInfoCpu::BlueSysInfoCpu() :

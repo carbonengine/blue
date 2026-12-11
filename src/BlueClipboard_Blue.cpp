@@ -67,7 +67,7 @@ PyObject* BlueClipboard::PySetData( PyObject* data )
 	}
 
 	OperationResult result;
-        Py_ssize_t len = PyUnicode_GET_LENGTH( data );
+        Py_ssize_t len = PyUnicode_AsWideChar( data, nullptr, 0 ) - 1; // size without the terminator
         std::wstring unicode;
         unicode.resize( size_t( len ) );
         PyUnicode_AsWideChar( data, &unicode[0], len );

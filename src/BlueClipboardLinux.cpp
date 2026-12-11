@@ -504,9 +504,7 @@ BlueClipboard::OperationResult BlueClipboard::GetData( std::wstring& data ) cons
 	const auto result = GetUtf8( utf8 );
 	if( result == CLIPBOARD_OK )
 	{
-		// Widens byte by byte, so this is correct for ASCII only.
-		// TODO: Use UTF8ToWide once carbon-core's Linux implementation no longer pads its result with NULs.
-		data = std::wstring( utf8.begin(), utf8.end() );
+		data = UTF8ToWide( utf8 );
 	}
 	return result;
 }
