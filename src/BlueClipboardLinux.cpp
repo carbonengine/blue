@@ -462,6 +462,7 @@ BlueClipboard::OperationResult GetUtf8( std::string& data )
 			// what Windows and macOS report for an empty or non-text clipboard.
 			return BlueClipboard::CLIPBOARD_INCOMPATIBLE_FORMAT;
 		case ClipboardToolResult::INTERRUPTED:
+			return BlueClipboard::CLIPBOARD_INTERRUPTED;
 		case ClipboardToolResult::TIMED_OUT:
 			return BlueClipboard::CLIPBOARD_FAILURE;
 		case ClipboardToolResult::NOT_FOUND:
@@ -481,8 +482,9 @@ BlueClipboard::OperationResult SetUtf8( const std::string& data )
 		{
 		case ClipboardToolResult::OK:
 			return BlueClipboard::CLIPBOARD_OK;
-		case ClipboardToolResult::FAILED:
 		case ClipboardToolResult::INTERRUPTED:
+			return BlueClipboard::CLIPBOARD_INTERRUPTED;
+		case ClipboardToolResult::FAILED:
 		case ClipboardToolResult::TIMED_OUT:
 			return BlueClipboard::CLIPBOARD_FAILURE;
 		case ClipboardToolResult::NOT_FOUND:

@@ -14,6 +14,7 @@ public:
         CLIPBOARD_OK,
         CLIPBOARD_INCOMPATIBLE_FORMAT,
         CLIPBOARD_FAILURE,
+        CLIPBOARD_INTERRUPTED,
     };
 
 	OperationResult GetData( std::string& data ) const;
