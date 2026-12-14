@@ -415,7 +415,7 @@ PyObject *WriteStream::_New(PyTypeObject *subtype, PyObject *args, PyObject *kwd
 	WriteStream *stream = new(raw) WriteStream; //c++ constructor
 	if (args) {
 		char *data;
-		int datalen;
+		Py_ssize_t datalen;
 		if (!PyArg_ParseTuple(args, "s#", &data, &datalen))
 			return 0;
 		if (!stream->Init(data, datalen))
