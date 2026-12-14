@@ -34,7 +34,7 @@
 	NOTE: Running a clipboard tool takes a few milliseconds, and up to CLIPBOARD_TOOL_TIMEOUT_MS if
 	the clipboard owner does not answer. So that this does not stall other tasklets, a caller in
 	a tasklet that is allowed to yield waits by yielding to them until the next frame instead of
-	blocking the thread (see WaitPolicy). This introduces a yield into the clipboard
+	blocking the thread (see YieldOrSleep). This introduces a yield into the clipboard
 	calls, which should be fine, but is different behaviour from Windows and macOS, whose
 	clipboard calls never yield.
 */
@@ -61,52 +61,14 @@ enum class ClipboardToolResult
 	TIMED_OUT, // Tool did not finish before the deadline and was killed
 };
 
-/*
-	Decides how a clipboard call waits between checks on a running tool, based on the caller.
-	In a tasklet that is allowed to yield, it yields to other tasklets until the next frame; see
-	the NOTE at the top of this file. Callers that can't yield block the thread instead, as on
-	Windows and macOS.
-*/
-class WaitPolicy
+bool YieldOrSleep()
 {
-public:
-	WaitPolicy();
-	WaitPolicy( const WaitPolicy& ) = delete;
-	WaitPolicy& operator=( const WaitPolicy& ) = delete;
-
-	// True if the caller is a tasklet that can yield, so waiting yields rather than blocking the thread
-	bool CanYield() const;
-
-	// Waits until the next check: yields the tasklet until the next frame if it can yield,
-	// otherwise sleeps the thread briefly. Returns false if the tasklet was killed while waiting,
-	// in which case a Python exception is set.
-	bool YieldOrSleep() const;
-
-private:
-	bool m_canYield;
-};
-
-WaitPolicy::WaitPolicy() :
-	m_canYield( PyOS && PyOS->CanYield() )
-{
-}
-
-bool WaitPolicy::CanYield() const
-{
-	return m_canYield;
-}
-
-bool WaitPolicy::YieldOrSleep() const
-{
-	if( m_canYield )
+	if( PyOS && PyOS->CanYield() )
 	{
 		return PyOS->Yield();
 	}
-	else
-	{
-		std::this_thread::sleep_for( CLIPBOARD_TOOL_POLL_INTERVAL );
-		return true;
-	}
+	std::this_thread::sleep_for( CLIPBOARD_TOOL_POLL_INTERVAL );
+	return true;
 }
 
 std::vector<Command> GetPasteCommands()
@@ -174,7 +136,7 @@ void KillClipboardTool( pid_t pid )
 /*
 	Waits for the tool to exit and reaps it. Kills it at the deadline or if the tasklet is killed.
 */
-ClipboardToolResult WaitForClipboardToolExit( pid_t pid, std::chrono::steady_clock::time_point deadline, const WaitPolicy& waitPolicy )
+ClipboardToolResult WaitForClipboardToolExit( pid_t pid, std::chrono::steady_clock::time_point deadline )
 {
 	int status = 0;
 	while( true )
@@ -196,7 +158,7 @@ ClipboardToolResult WaitForClipboardToolExit( pid_t pid, std::chrono::steady_clo
 			KillClipboardTool( pid );
 			return ClipboardToolResult::TIMED_OUT;
 		}
-		if( !waitPolicy.YieldOrSleep() )
+		if( !YieldOrSleep() )
 		{
 			// Tasklet was killed
 			KillClipboardTool( pid );
@@ -315,7 +277,7 @@ bool WriteClipboardToolInput( int stdinPipe, const std::string& input )
 	the deadline passes first, FAILED if reading failed and INTERRUPTED if the waiting tasklet was
 	killed. The caller kills the tool for anything other than OK.
 */
-ClipboardToolResult ReadClipboardToolOutput( int stdoutPipe, std::chrono::steady_clock::time_point deadline, const WaitPolicy& waitPolicy, std::string* output )
+ClipboardToolResult ReadClipboardToolOutput( int stdoutPipe, std::chrono::steady_clock::time_point deadline, std::string* output )
 {
 	std::array<char, 4096> buffer;
 	while( true )
@@ -328,7 +290,7 @@ ClipboardToolResult ReadClipboardToolOutput( int stdoutPipe, std::chrono::steady
 		}
 
 		// A yielding caller only checks for output here and waits in YieldOrSleep below instead
-		const int pollTimeoutMs = waitPolicy.CanYield() ? 0 : static_cast<int>( remainingMs );
+		const int pollTimeoutMs = ( PyOS && PyOS->CanYield() ) ? 0 : static_cast<int>( remainingMs );
 		pollfd pollEntry = { stdoutPipe, POLLIN, 0 };
 		const int ready = poll( &pollEntry, 1, pollTimeoutMs );
 		if( ready < 0 )
@@ -345,12 +307,12 @@ ClipboardToolResult ReadClipboardToolOutput( int stdoutPipe, std::chrono::steady
 		{
 			// No output yet. A yielding caller waits for the next frame and checks again; for a
 			// blocking caller, poll already waited until the deadline
-			if( !waitPolicy.CanYield() )
+			if( !( PyOS && PyOS->CanYield() ) )
 			{
 				// The deadline passed while waiting
 				return ClipboardToolResult::TIMED_OUT;
 			}
-			if( !waitPolicy.YieldOrSleep() )
+			if( !YieldOrSleep() )
 			{
 				return ClipboardToolResult::INTERRUPTED;
 			}
@@ -387,7 +349,7 @@ ClipboardToolResult ReadClipboardToolOutput( int stdoutPipe, std::chrono::steady
 	Runs a clipboard tool, optionally writing `input` to its stdin and/or capturing its stdout.
 	posix_spawn is used rather than fork so this is safe in a multi-threaded process.
 */
-ClipboardToolResult RunClipboardTool( const Command& command, const std::string* input, const WaitPolicy& waitPolicy, std::string* output )
+ClipboardToolResult RunClipboardTool( const Command& command, const std::string* input, std::string* output )
 {
 	int inPipe[2] = { -1, -1 };
 	int outPipe[2] = { -1, -1 };
@@ -431,7 +393,7 @@ ClipboardToolResult RunClipboardTool( const Command& command, const std::string*
 	}
 	if( output )
 	{
-		const ClipboardToolResult readResult = ReadClipboardToolOutput( outPipe[0], deadline, waitPolicy, output );
+		const ClipboardToolResult readResult = ReadClipboardToolOutput( outPipe[0], deadline, output );
 		CloseDescriptor( outPipe[0] );
 		if( readResult != ClipboardToolResult::OK )
 		{
@@ -442,17 +404,16 @@ ClipboardToolResult RunClipboardTool( const Command& command, const std::string*
 		}
 	}
 
-	return WaitForClipboardToolExit( pid, deadline, waitPolicy );
+	return WaitForClipboardToolExit( pid, deadline );
 }
 
 BlueClipboard::OperationResult GetUtf8( std::string& data )
 {
-	const WaitPolicy waitPolicy;
 	const auto commands = GetPasteCommands();
 	for( const auto& command : commands )
 	{
 		std::string text;
-		switch( RunClipboardTool( command, nullptr, waitPolicy, &text ) )
+		switch( RunClipboardTool( command, nullptr, &text ) )
 		{
 		case ClipboardToolResult::OK:
 			data = std::move( text );
@@ -474,11 +435,10 @@ BlueClipboard::OperationResult GetUtf8( std::string& data )
 
 BlueClipboard::OperationResult SetUtf8( const std::string& data )
 {
-	const WaitPolicy waitPolicy;
 	const auto commands = GetCopyCommands();
 	for( const auto& command : commands )
 	{
-		switch( RunClipboardTool( command, &data, waitPolicy, nullptr ) )
+		switch( RunClipboardTool( command, &data, nullptr ) )
 		{
 		case ClipboardToolResult::OK:
 			return BlueClipboard::CLIPBOARD_OK;
