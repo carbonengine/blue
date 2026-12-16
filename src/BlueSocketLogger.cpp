@@ -12,10 +12,6 @@
 #include <mach-o/dyld.h>
 #endif
 
-#if __linux__
-#include <unistd.h>
-#endif
-
 #if __APPLE__ || __linux__
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -187,14 +183,14 @@ private:
 		char buffer[1024] = { 0 };
 		size_t size = sizeof( buffer );
 		sysctlbyname( "kern.hostname", buffer, &size, nullptr, 0 );
-		strcpy_s( m_machineName, _TRUNCATE, buffer );
+		strncpy_s( m_machineName, sizeof( m_machineName ), buffer, _TRUNCATE );
 		uint32_t pathSize = sizeof( buffer );
 		if( _NSGetExecutablePath( buffer, &pathSize ) == 0 )
 		{
 			char* path = realpath( buffer, nullptr );
 			if( path )
 			{
-				strcpy_s( m_executablePath, _TRUNCATE, path );
+				strncpy_s( m_executablePath, sizeof( m_executablePath ), path, _TRUNCATE );
 				free( path );
 			}
 		}
@@ -206,17 +202,11 @@ private:
 		if( hostNameResult == 0 )
 		{
 			// Truncating to fit the fixed size field is acceptable for a display name
-			static_cast<void>( strcpy_s( m_machineName, _TRUNCATE, buffer ) );
+			static_cast<void>( strncpy_s( m_machineName, sizeof( m_machineName ), buffer, _TRUNCATE ) );
 		}
 
-		// readlink does not null-terminate, so leave room for the terminator
-		const ssize_t length = readlink( "/proc/self/exe", buffer, sizeof( buffer ) - 1 );
-		if( length > 0 )
-		{
-			buffer[length] = '\0';
-			// Truncating to fit the fixed size field is acceptable for a display name
-			static_cast<void>( strcpy_s( m_executablePath, _TRUNCATE, buffer ) );
-		}
+		const std::string executablePath = WideToUTF8( CcpExecutablePath() );
+		static_cast<void>( strncpy_s( m_executablePath, sizeof( m_executablePath ), executablePath.c_str(), _TRUNCATE ) );
 #else
 #error "Unsupported platform"
 #endif
