@@ -18,7 +18,6 @@
 #include <sstream>
 #include <spawn.h>
 #include <sys/wait.h>
-#include <unistd.h>
 #endif
 
 static const std::wstring languageArgName = L"language";
@@ -279,7 +278,6 @@ std::string GetOSLanguageCode()
 	// POSIX locale lookup order for messages: LANGUAGE (a colon separated priority list, GNU
 	// extension), then LC_ALL, LC_MESSAGES and LANG. Values look like "fr_FR.UTF-8" or "de:en".
 	// Use the first entry whose primary language we have strings for, like Windows does.
-	static const std::vector<std::string> linuxLanguageTags{ de, en, es, fr, ja, ko, ru, zh };
 	const auto toLower = []( char character ) {
 		return static_cast<char>( std::tolower( static_cast<unsigned char>( character ) ) );
 	};
@@ -298,8 +296,8 @@ std::string GetOSLanguageCode()
 		{
 			std::string primaryLanguage = entry.substr( 0, entry.find_first_of( "_.@-" ) );
 			std::transform( primaryLanguage.begin(), primaryLanguage.end(), primaryLanguage.begin(), toLower );
-			const auto match = std::find( linuxLanguageTags.begin(), linuxLanguageTags.end(), primaryLanguage );
-			if( match != linuxLanguageTags.end() )
+			const auto match = std::find( allSupportedLanguageTags.begin(), allSupportedLanguageTags.end(), primaryLanguage );
+			if( match != allSupportedLanguageTags.end() )
 			{
 				return *match;
 			}
@@ -457,7 +455,6 @@ bool RunAndWait( const std::vector<std::string>& arguments )
 			return false;
 		}
 	}
-	// zenity and kdialog exit with 0 when the dialog is dismissed with OK
 	return WIFEXITED( status ) && WEXITSTATUS( status ) != EXIT_NOT_FOUND;
 }
 }

@@ -1,6 +1,5 @@
 // Copyright © 2026 CCP ehf.
 
-#include "StdAfx.h"
 #include "BlueClipboard.h"
 
 #include <cerrno>
@@ -11,7 +10,6 @@
 #include <poll.h>
 #include <spawn.h>
 #include <sys/wait.h>
-#include <unistd.h>
 
 #include <array>
 #include <chrono>

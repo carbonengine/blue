@@ -1,8 +1,7 @@
 // Copyright © 2026 CCP ehf.
 
-#include "StdAfx.h"
 #include "BlueSysInfo.h"
-#include "pdm.h"
+#include <pdm.h>
 
 #include <algorithm>
 #include <charconv>
@@ -11,7 +10,6 @@
 #include <sstream>
 
 #include <netdb.h>
-#include <unistd.h>
 
 namespace
 {

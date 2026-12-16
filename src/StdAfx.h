@@ -44,6 +44,10 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <Psapi.h>
+#elif __linux__ || __APPLE__
+#include <unistd.h>
+#else
+#error "Unsupported platform"
 #endif
 
 #include <BlueExposure.h>
