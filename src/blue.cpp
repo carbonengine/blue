@@ -32,8 +32,6 @@ static HINSTANCE s_instance = NULL;
 #elif __linux__
 #include <cerrno>
 #include <cstring>
-#include <fcntl.h>
-#include <sys/file.h>
 #else
 #error "Unsupported platform"
 #endif
@@ -117,26 +115,33 @@ void CloseAfterError( int fileDescriptor )
 	Opens a file for reading under a shared lock and reports its size.
 	Returns the file descriptor, or -1 with errno set on failure.
 */
-int OpenLockedForReading( const char* path, off_t* fileSize )
+int OpenLockedForReading( const wchar_t* path, off_t* fileSize )
 {
-	const int fileDescriptor = open( path, O_RDONLY );
+	int fileDescriptor = -1;
+	for( int attempt = 0; attempt < 10; ++attempt )
+	{
+		if( attempt > 0 )
+		{
+			CcpThreadSleep( 10 );
+		}
+		fileDescriptor = CcpOpenFile( path, CCP_OM_READONLY, CCP_SM_READSHARING );
+		if( fileDescriptor >= 0 || errno != EWOULDBLOCK )
+		{
+			break;
+		}
+	}
 	if( fileDescriptor < 0 )
 	{
 		return -1;
 	}
-	if( flock( fileDescriptor, LOCK_SH ) != 0 )
-	{
-		CloseAfterError( fileDescriptor );
-		return -1;
-	}
 
-	const off_t size = lseek( fileDescriptor, 0, SEEK_END );
+	const off_t size = CcpLseek( fileDescriptor, 0, SEEK_END );
 	if( size < 0 )
 	{
 		CloseAfterError( fileDescriptor );
 		return -1;
 	}
-	if( lseek( fileDescriptor, 0, SEEK_SET ) != 0 )
+	if( CcpLseek( fileDescriptor, 0, SEEK_SET ) != 0 )
 	{
 		CloseAfterError( fileDescriptor );
 		return -1;
@@ -150,24 +155,20 @@ int OpenLockedForReading( const char* path, off_t* fileSize )
 	Opens a file for writing under an exclusive lock, creating it if needed, and empties it.
 	Returns the file descriptor, or -1 with errno set on failure.
 */
-int OpenLockedForWriting( const char* path )
+int OpenLockedForWriting( const wchar_t* path )
 {
-	const int fileDescriptor = open( path, O_WRONLY | O_CREAT, S_IRUSR | S_IWUSR );
-	if( fileDescriptor < 0 )
+	int fileDescriptor = -1;
+	for( int attempt = 0; attempt < 10; ++attempt )
 	{
-		return -1;
-	}
-	if( flock( fileDescriptor, LOCK_EX ) != 0 )
-	{
-		CloseAfterError( fileDescriptor );
-		return -1;
-	}
-
-	// Truncate only once the exclusive lock is held, so readers never see a half-emptied file
-	if( ftruncate( fileDescriptor, 0 ) != 0 )
-	{
-		CloseAfterError( fileDescriptor );
-		return -1;
+		if( attempt > 0 )
+		{
+			CcpThreadSleep( 10 );
+		}
+		fileDescriptor = CcpCreateFile( path, CCP_SM_NOSHARING );
+		if( fileDescriptor >= 0 || errno != EWOULDBLOCK )
+		{
+			break;
+		}
 	}
 	return fileDescriptor;
 }
@@ -297,14 +298,14 @@ HERR:
 	{
 		return nullptr;
 	}
+	ON_BLOCK_EXIT( [&] { PyMem_Free( wideFilename ); } );
 	CW2A narrowFilename( wideFilename );
-	PyMem_Free( wideFilename );
 
 	int fileDescriptor = -1;
 	off_t fileSize = 0;
 	{
 		Ccp::PyAllowThreads allowThreads;
-		fileDescriptor = OpenLockedForReading( narrowFilename, &fileSize );
+		fileDescriptor = OpenLockedForReading( wideFilename, &fileSize );
 	}
 	if( fileDescriptor < 0 )
 	{
@@ -328,7 +329,7 @@ HERR:
 	int closeResult = 0;
 	{
 		Ccp::PyAllowThreads allowThreads;
-		bytesRead = read( fileDescriptor, destination, static_cast<size_t>( fileSize ) );
+		bytesRead = CcpReadFromFile( fileDescriptor, destination, static_cast<size_t>( fileSize ) );
 		closeResult = close( fileDescriptor );
 	}
 	if( closeResult != 0 )
@@ -442,13 +443,13 @@ HERR:
 	{
 		return nullptr;
 	}
+	ON_BLOCK_EXIT( [&] { PyMem_Free( wideFilename ); } );
 	CW2A narrowFilename( wideFilename );
-	PyMem_Free( wideFilename );
 
 	int fileDescriptor = -1;
 	{
 		Ccp::PyAllowThreads allowThreads;
-		fileDescriptor = OpenLockedForWriting( narrowFilename );
+		fileDescriptor = OpenLockedForWriting( wideFilename );
 	}
 	if( fileDescriptor < 0 )
 	{
@@ -459,7 +460,7 @@ HERR:
 	int closeResult = 0;
 	{
 		Ccp::PyAllowThreads allowThreads;
-		bytesWritten = write( fileDescriptor, buffer.buf, static_cast<size_t>( buffer.len ) );
+		bytesWritten = CcpWriteToFile( fileDescriptor, buffer.buf, static_cast<size_t>( buffer.len ) );
 		closeResult = close( fileDescriptor );
 	}
 	if( bytesWritten != buffer.len )
