@@ -227,9 +227,9 @@ static PyObject* PyGetExeFilePids( PyObject* /*self*/, PyObject* args )
 			continue;
 		}
 
-		// Windows matches "exefile.exe" case-insensitively and macOS matches "Exefile"
+		// Only the release name is matched. Other build flavors have a suffix, for example exefile_internal
 		const std::string filename = executable.filename().string();
-		if( filename.find( "exefile" ) == std::string::npos )
+		if( filename != "exefile" )
 		{
 			continue;
 		}
