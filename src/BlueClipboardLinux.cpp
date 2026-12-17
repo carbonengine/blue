@@ -213,7 +213,14 @@ int AddStreamActions( int stdinSource, int stdoutTarget, posix_spawn_file_action
 		return result;
 	}
 
-	return posix_spawn_file_actions_addopen( actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0 );
+	result = posix_spawn_file_actions_addopen( actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0 );
+	if( result != 0 )
+	{
+		return result;
+	}
+
+	// wl-copy and xclip keep running, so they must not hold on to our files and their locks
+	return posix_spawn_file_actions_addclosefrom_np( actions, STDERR_FILENO + 1 );
 }
 
 /*
