@@ -171,6 +171,10 @@ BlueOsError::~BlueOsError()
 BlueOsError::BlueOsError( IBlueOS::OsErrorType error )
 {
     char buffer[128];
+#if __linux__
+	// Linux returns the text instead of 0
+	message = strdup( strerror_r( error, buffer, sizeof( buffer ) ) );
+#else
     if( strerror_r( error, buffer, sizeof( buffer ) ) == 0 )
     {
         message = strdup( buffer );
@@ -179,6 +183,7 @@ BlueOsError::BlueOsError( IBlueOS::OsErrorType error )
     {
         message = nullptr;
     }
+#endif
 }
 
 BlueOsError::~BlueOsError()
