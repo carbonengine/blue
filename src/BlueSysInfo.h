@@ -52,6 +52,7 @@ public:
 	{
 		WINDOWS,
 		OSX,
+		LINUX
 	};
 
 	enum Suite
@@ -81,6 +82,7 @@ public:
 
 	uint64_t m_workingSet;
 	uint64_t m_pageFile;
+	uint64_t m_pageFaultCount{ 0 };
 
 	uint64_t m_totalPhysical;
 	uint64_t m_availablePhysical;

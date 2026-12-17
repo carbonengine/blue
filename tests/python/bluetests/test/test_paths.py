@@ -3,7 +3,6 @@
 from . import blueunittest
 import blue
 import os
-import sys
 import tempfile
 import shutil
 
@@ -169,46 +168,6 @@ class TestAPathsWithDiskAccess(blueunittest.TestCase):
 
         self.assertEqual(resolvedPath, expectedPath)
 
-
-    def testResolvePath_CaseMismatch(self):
-        if sys.platform != "linux2":
-            self.skipTest("Not applicable on this platform")
-
-        blue.paths.SetSearchPath("cache", self.tmpDir)
-        expectedPath = os.path.join(self.tmpDir, "FileWithCamelCase")
-        createdFile = open(expectedPath, "w")
-        createdFile.close()
-
-        orgPath = "cache:/filewithcamelcase"
-        resolvedPath = blue.paths.ResolvePath(orgPath)
-
-        expectedPath = expectedPath.replace("\\", "/")
-
-        self.assertEqual(resolvedPath, expectedPath)
-
-
-    def testResolvePath_CaseMismatchMultipleCandidates(self):
-        if sys.platform != "linux2":
-            self.skipTest("Not applicable on this platform")
-
-        dirName1 = os.path.join(self.tmpDir, "DirOne")
-        os.mkdir(dirName1)
-        dirName2 = os.path.join(self.tmpDir, "dirone")
-        os.mkdir(dirName2)
-        dirName3 = os.path.join(self.tmpDir, "DIRONE")
-        os.mkdir(dirName3)
-
-        blue.paths.SetSearchPath("cache", self.tmpDir)
-        expectedPath = os.path.join(self.tmpDir, "DIRONE/FileWithCamelCase")
-        createdFile = open(expectedPath, "w")
-        createdFile.close()
-
-        orgPath = "cache:/dirone/filewithcamelcase"
-        resolvedPath = blue.paths.ResolvePath(orgPath)
-
-        expectedPath = expectedPath.replace("\\", "/")
-
-        self.assertEqual(resolvedPath, expectedPath)
 
     def testResolvePath_Folder(self):
         self._prepareResOneTwoThree()

@@ -356,6 +356,7 @@ BlueSysInfoMemory::BlueSysInfoMemory()
 	if ( CcpGetProcessMemoryInfo( info ) ) {
 		m_workingSet = uint64_t( info.workingSetSize );
 		m_pageFile = uint64_t( info.pageFileUsage );
+		m_pageFaultCount = static_cast<uint64_t>( info.pageFaultCount );
 	}
 
 	MEMORYSTATUSEX status;

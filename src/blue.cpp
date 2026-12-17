@@ -24,11 +24,16 @@ ICrashReporter* BeCrashes{nullptr};
 const char* g_moduleName = "blue";
 std::wstring s_logDeviceName( L"EVE" );
 
-#ifdef _WIN32
+#if _WIN32
 #include "win32.h"
 static HINSTANCE s_instance = NULL;
-#elif defined(__APPLE__)
+#elif __APPLE__
 #include <fcntl.h>
+#elif __linux__
+#include <cerrno>
+#include <cstring>
+#else
+#error "Unsupported platform"
 #endif
 
 // The templated container classes need special treatment here. Generally
@@ -91,6 +96,84 @@ MAP_FUNCTION("GetBranch", PyGetVersionBranch, "Reports the branch of the blue li
 namespace
 {
 
+#if __linux__
+/*
+	Closes a file descriptor on an error path. errno is preserved so the caller can still report the
+	original failure, which matters more than a failure to close.
+*/
+void CloseAfterError( int fileDescriptor )
+{
+	const int originalError = errno;
+	if( close( fileDescriptor ) != 0 )
+	{
+		CCP_LOGWARN( "Failed to close file descriptor %d: %s", fileDescriptor, strerror( errno ) );
+	}
+	errno = originalError;
+}
+
+/*
+	Opens a file for reading under a shared lock and reports its size.
+	Returns the file descriptor, or -1 with errno set on failure.
+*/
+int OpenLockedForReading( const wchar_t* path, off_t* fileSize )
+{
+	int fileDescriptor = -1;
+	for( int attempt = 0; attempt < 10; ++attempt )
+	{
+		if( attempt > 0 )
+		{
+			CcpThreadSleep( 10 );
+		}
+		fileDescriptor = CcpOpenFile( path, CCP_OM_READONLY, CCP_SM_READSHARING );
+		if( fileDescriptor >= 0 || errno != EWOULDBLOCK )
+		{
+			break;
+		}
+	}
+	if( fileDescriptor < 0 )
+	{
+		return -1;
+	}
+
+	const off_t size = CcpLseek( fileDescriptor, 0, SEEK_END );
+	if( size < 0 )
+	{
+		CloseAfterError( fileDescriptor );
+		return -1;
+	}
+	if( CcpLseek( fileDescriptor, 0, SEEK_SET ) != 0 )
+	{
+		CloseAfterError( fileDescriptor );
+		return -1;
+	}
+
+	*fileSize = size;
+	return fileDescriptor;
+}
+
+/*
+	Opens a file for writing under an exclusive lock, creating it if needed, and empties it.
+	Returns the file descriptor, or -1 with errno set on failure.
+*/
+int OpenLockedForWriting( const wchar_t* path )
+{
+	int fileDescriptor = -1;
+	for( int attempt = 0; attempt < 10; ++attempt )
+	{
+		if( attempt > 0 )
+		{
+			CcpThreadSleep( 10 );
+		}
+		fileDescriptor = CcpCreateFile( path, CCP_SM_NOSHARING );
+		if( fileDescriptor >= 0 || errno != EWOULDBLOCK )
+		{
+			break;
+		}
+	}
+	return fileDescriptor;
+}
+#endif
+
 PyObject* PyAtomicFileRead(PyObject *self, PyObject* args)
 {
 	PyObject *filename;
@@ -100,7 +183,7 @@ PyObject* PyAtomicFileRead(PyObject *self, PyObject* args)
 
 	BluePy ufn(PyUnicode_FromObject(filename));
 	if (!ufn) return 0;
-#ifdef _WIN32
+#if _WIN32
 	HANDLE h = INVALID_HANDLE_VALUE;
 	DWORD fileSize;
 	BY_HANDLE_FILE_INFORMATION info;
@@ -168,7 +251,7 @@ HERR:
 		CloseHandle(h);
 	return 0;
 
-#elif defined(__APPLE__)
+#elif __APPLE__
 	wchar_t* tmp = PyUnicode_AsWideCharString( ufn.o, nullptr );
 	if ( !tmp )
 	{
@@ -209,7 +292,57 @@ HERR:
 		return PyErr_SetString(PyExc_RuntimeError, "Read short file"), nullptr;
 	}
 	return r.Detach();
+#elif __linux__
+	wchar_t* wideFilename = PyUnicode_AsWideCharString( ufn.o, nullptr );
+	if( !wideFilename )
+	{
+		return nullptr;
+	}
+	ON_BLOCK_EXIT( [&] { PyMem_Free( wideFilename ); } );
+	CW2A narrowFilename( wideFilename );
 
+	int fileDescriptor = -1;
+	off_t fileSize = 0;
+	{
+		Ccp::PyAllowThreads allowThreads;
+		fileDescriptor = OpenLockedForReading( wideFilename, &fileSize );
+	}
+	if( fileDescriptor < 0 )
+	{
+		return PyErr_SetFromErrnoWithFilename( PyExc_OSError, narrowFilename );
+	}
+
+	BluePy contents( PyBytes_FromStringAndSize( nullptr, static_cast<Py_ssize_t>( fileSize ) ) );
+	if( !contents )
+	{
+		CloseAfterError( fileDescriptor );
+		return nullptr;
+	}
+	char* destination = PyBytes_AsString( contents );
+	if( !destination )
+	{
+		CloseAfterError( fileDescriptor );
+		return nullptr;
+	}
+
+	ssize_t bytesRead = 0;
+	int closeResult = 0;
+	{
+		Ccp::PyAllowThreads allowThreads;
+		bytesRead = CcpReadFromFile( fileDescriptor, destination, static_cast<size_t>( fileSize ) );
+		closeResult = close( fileDescriptor );
+	}
+	if( closeResult != 0 )
+	{
+		// The file was only read, so its contents are unaffected
+		CCP_LOGWARN( "Failed to close %s after reading: %s", static_cast<const char*>( narrowFilename ), strerror( errno ) );
+	}
+	if( bytesRead < fileSize )
+	{
+		PyErr_SetString( PyExc_RuntimeError, "Read short file" );
+		return nullptr;
+	}
+	return contents.Detach();
 #else
 #error PyAtomicFileRead implementation missing
 #endif
@@ -229,7 +362,7 @@ PyObject* PyAtomicFileWrite(PyObject *self, PyObject* args)
 		return nullptr;
 	}
 
-#ifdef _WIN32
+#if _WIN32
 
 //	Py_ssize_t segcount;
 	HANDLE h;
@@ -279,7 +412,7 @@ HERR:
 		CloseHandle(h);
 	return 0;
 
-#elif defined(__APPLE__)
+#elif __APPLE__
 
 	Py_UNICODE *fileName = PyUnicode_AsWideCharString(ufn, nullptr);
 	CW2A filenameStr( reinterpret_cast<const wchar_t*>( fileName ) );
@@ -304,6 +437,43 @@ HERR:
 	}
 	Py_RETURN_NONE;
 
+#elif __linux__
+	wchar_t* wideFilename = PyUnicode_AsWideCharString( ufn, nullptr );
+	if( !wideFilename )
+	{
+		return nullptr;
+	}
+	ON_BLOCK_EXIT( [&] { PyMem_Free( wideFilename ); } );
+	CW2A narrowFilename( wideFilename );
+
+	int fileDescriptor = -1;
+	{
+		Ccp::PyAllowThreads allowThreads;
+		fileDescriptor = OpenLockedForWriting( wideFilename );
+	}
+	if( fileDescriptor < 0 )
+	{
+		return PyErr_SetFromErrnoWithFilename( PyExc_OSError, narrowFilename );
+	}
+
+	ssize_t bytesWritten = 0;
+	int closeResult = 0;
+	{
+		Ccp::PyAllowThreads allowThreads;
+		bytesWritten = CcpWriteToFile( fileDescriptor, buffer.buf, static_cast<size_t>( buffer.len ) );
+		closeResult = close( fileDescriptor );
+	}
+	if( bytesWritten != buffer.len )
+	{
+		PyErr_SetString( PyExc_IOError, "Wrote short file" );
+		return nullptr;
+	}
+	if( closeResult != 0 )
+	{
+		// The data may not have reached the file, so this is a failed write
+		return PyErr_SetFromErrnoWithFilename( PyExc_OSError, narrowFilename );
+	}
+	Py_RETURN_NONE;
 #else
 #error PyAtomicFileWrite implementation missing
 #endif

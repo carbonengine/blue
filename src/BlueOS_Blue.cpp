@@ -6,6 +6,12 @@
 
 #if __APPLE__
 #include <sys/sysctl.h>
+#elif __linux__
+#include <cerrno>
+#include <cstring>
+#include <dirent.h>
+
+#include <filesystem>
 #endif
 
 #if BLUE_WITH_PYTHON
@@ -69,7 +75,7 @@ MAP_FUNCTION_AND_WRAP(
 	IsCrashReportingEnabled,
 	"Check if crash report uploading is currently enabled" );
 
-#ifdef _WIN32
+#if _WIN32
 static PyObject *PyGetExeFilePids( PyObject* self, PyObject* args)
 {
 	if( !PyArg_ParseTuple( args, "" ) )
@@ -162,6 +168,88 @@ static PyObject *PyGetExeFilePids( PyObject* self, PyObject* args)
 
     return list;
 }
+
+#elif __linux__
+
+static PyObject* PyGetExeFilePids( PyObject* /*self*/, PyObject* args )
+{
+	if( !PyArg_ParseTuple( args, "" ) )
+	{
+		return nullptr;
+	}
+
+	DIR* procDirectory = opendir( "/proc" );
+	if( !procDirectory )
+	{
+		return PyErr_SetFromErrnoWithFilename( PyExc_OSError, "/proc" );
+	}
+	ON_BLOCK_EXIT( [&] {
+		if( closedir( procDirectory ) != 0 )
+		{
+			CCP_LOGWARN( "Failed to close /proc: %s", strerror( errno ) );
+		}
+	} );
+
+	BluePy list( PyList_New( 0 ) );
+	if( !list )
+	{
+		return nullptr;
+	}
+
+	while( true )
+	{
+		// readdir returns nullptr both at the end and on error; only an error sets errno
+		errno = 0;
+		const dirent* entry = readdir( procDirectory );
+		if( !entry )
+		{
+			if( errno != 0 )
+			{
+				return PyErr_SetFromErrnoWithFilename( PyExc_OSError, "/proc" );
+			}
+			break;
+		}
+
+		// Process directories are the purely numeric entries
+		char* end = nullptr;
+		const long pid = strtol( entry->d_name, &end, 10 );
+		if( pid <= 0 || *end != '\0' )
+		{
+			continue;
+		}
+
+		// The process may have exited, or belong to another user, so a failed lookup just skips it
+		const std::filesystem::path exePath = std::filesystem::path( "/proc" ) / entry->d_name / "exe";
+		std::error_code error;
+		const std::filesystem::path executable = std::filesystem::read_symlink( exePath, error );
+		if( error )
+		{
+			continue;
+		}
+
+		// Only the release name is matched. Other build flavors have a suffix, for example exefile_internal
+		const std::string filename = executable.filename().string();
+		if( filename != "exefile" )
+		{
+			continue;
+		}
+
+		BluePy pidObject( PyLong_FromLong( pid ) );
+		if( !pidObject )
+		{
+			return nullptr;
+		}
+		if( PyList_Append( list, pidObject ) != 0 )
+		{
+			return nullptr;
+		}
+	}
+
+	return list.Detach();
+}
+
+#else
+#error "Unsupported platform"
 #endif
 #endif
 
@@ -330,6 +418,12 @@ const Be::ClassInfo* BlueOS::ExposeToBlue()
 			"Returns real world time, as you would see on a clock on a wall, right now\n" 
 			":rtype: long"
 		)
+		MAP_METHOD_AS_METHOD(
+			"GetSystemTimeNow",
+			PyGetSystemTimeNow,
+			"Returns the operating system's clock right now, in the same units as GetWallclockTimeNow,\n"
+			"without blue's clock smoothing or server time sync\n"
+			":rtype: long" )
 		MAP_METHOD_AS_METHOD
 		(
 			"GetSimTime",

@@ -26,9 +26,11 @@ PyObject* BlueClipboard::PyGetString() const
         break;
     case CLIPBOARD_INCOMPATIBLE_FORMAT:
         Py_RETURN_NONE;
-    default:
-        PyErr_SetString( PyExc_OSError, "failed to get data from clipboard" );
+    case CLIPBOARD_INTERRUPTED:
         return nullptr;
+    default:
+		PyErr_SetString( PyExc_OSError, "failed to get data from clipboard" );
+		return nullptr;
     }
 }
 
@@ -43,9 +45,11 @@ PyObject* BlueClipboard::PyGetUnicode() const
         break;
     case CLIPBOARD_INCOMPATIBLE_FORMAT:
         Py_RETURN_NONE;
-    default:
-        PyErr_SetString( PyExc_OSError, "failed to get data from clipboard" );
+    case CLIPBOARD_INTERRUPTED:
         return nullptr;
+    default:
+		PyErr_SetString( PyExc_OSError, "failed to get data from clipboard" );
+		return nullptr;
     }
 	return nullptr;
 }
@@ -59,7 +63,7 @@ PyObject* BlueClipboard::PySetData( PyObject* data )
 	}
 
 	OperationResult result;
-        Py_ssize_t len = PyUnicode_GET_LENGTH( data );
+        Py_ssize_t len = PyUnicode_AsWideChar( data, nullptr, 0 ) - 1; // size without the terminator
         std::wstring unicode;
         unicode.resize( size_t( len ) );
         PyUnicode_AsWideChar( data, &unicode[0], len );
@@ -69,7 +73,11 @@ PyObject* BlueClipboard::PySetData( PyObject* data )
 	{
 		Py_RETURN_NONE;
 	}
-        PyErr_SetString( PyExc_OSError, "failed to write data to clipboard" );
+	if( result == CLIPBOARD_INTERRUPTED )
+	{
+		return nullptr;
+	}
+	PyErr_SetString( PyExc_OSError, "failed to write data to clipboard" );
 	return nullptr;
 }
 

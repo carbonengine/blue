@@ -7,9 +7,12 @@
 #else
 #include <WS2tcpip.h>
 #endif
-#ifdef __APPLE__
+#if __APPLE__
 #include <sys/sysctl.h>
 #include <mach-o/dyld.h>
+#endif
+
+#if __APPLE__ || __linux__
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -172,25 +175,40 @@ private:
 	void GatherProcessInfo()
 	{
 		m_pid = CcpGetCurrentProcessId();
-#ifdef _WIN32
+#if _WIN32
 		DWORD tmp = sizeof( m_machineName );
 		GetComputerNameA( m_machineName, &tmp );
 		GetModuleFileNameA( nullptr, m_executablePath, sizeof( m_executablePath ) );
-#elif defined( __APPLE__ )
+#elif __APPLE__
 		char buffer[1024] = { 0 };
 		size_t size = sizeof( buffer );
 		sysctlbyname( "kern.hostname", buffer, &size, nullptr, 0 );
-		strcpy_s( m_machineName, _TRUNCATE, buffer );
+		strncpy_s( m_machineName, sizeof( m_machineName ), buffer, _TRUNCATE );
 		uint32_t pathSize = sizeof( buffer );
 		if( _NSGetExecutablePath( buffer, &pathSize ) == 0 )
 		{
 			char* path = realpath( buffer, nullptr );
 			if( path )
 			{
-				strcpy_s( m_executablePath, _TRUNCATE, path );
+				strncpy_s( m_executablePath, sizeof( m_executablePath ), path, _TRUNCATE );
 				free( path );
 			}
 		}
+#elif __linux__
+		// This runs while the logger is being set up, so failures can't be logged. The constructor has
+		// already emptied both fields, and they stay empty if the lookup fails.
+		char buffer[1024] = { 0 };
+		const int hostNameResult = gethostname( buffer, sizeof( buffer ) - 1 );
+		if( hostNameResult == 0 )
+		{
+			// Truncating to fit the fixed size field is acceptable for a display name
+			static_cast<void>( strncpy_s( m_machineName, sizeof( m_machineName ), buffer, _TRUNCATE ) );
+		}
+
+		const std::string executablePath = WideToUTF8( CcpExecutablePath() );
+		static_cast<void>( strncpy_s( m_executablePath, sizeof( m_executablePath ), executablePath.c_str(), _TRUNCATE ) );
+#else
+#error "Unsupported platform"
 #endif
 	}
 
