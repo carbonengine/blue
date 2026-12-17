@@ -3,7 +3,6 @@
 #include "BlueSysInfo.h"
 #include <pdm.h>
 
-#include <algorithm>
 #include <charconv>
 #include <filesystem>
 #include <fstream>
@@ -40,11 +39,6 @@ int ParseInteger( const std::string& text, int fallback )
 	return result.ec == std::errc() ? value : fallback;
 }
 
-bool IsLowerCaseHexDigit( char character )
-{
-	return ( character >= '0' && character <= '9' ) || ( character >= 'a' && character <= 'f' );
-}
-
 /*
 	Looks up XDG_DOCUMENTS_DIR. It is normally not an environment variable but an entry in
 	$XDG_CONFIG_HOME/user-dirs.dirs (written by xdg-user-dirs), e.g.
@@ -59,7 +53,8 @@ std::string GetXdgDocumentsDirectory( const std::string& home )
 	}
 
 	std::string configHome;
-	if( const char* xdgConfigHome = std::getenv( "XDG_CONFIG_HOME" ) )
+	const char* xdgConfigHome = std::getenv( "XDG_CONFIG_HOME" );
+	if( xdgConfigHome && xdgConfigHome[0] != '\0' )
 	{
 		configHome = xdgConfigHome;
 	}
@@ -99,24 +94,11 @@ std::string GetXdgDocumentsDirectory( const std::string& home )
 }
 
 /*
-	Returns the host name as reported by the OS, which may or may not be fully qualified.
-*/
-std::string GetHostName()
-{
-	char buffer[HOST_NAME_MAX + 1] = {};
-	if( gethostname( buffer, sizeof( buffer ) - 1 ) != 0 )
-	{
-		return {};
-	}
-	return buffer;
-}
-
-/*
 	Returns the fully qualified host name if one can be determined, otherwise the plain host name.
 */
 std::string GetFullyQualifiedHostName()
 {
-	std::string host = GetHostName();
+	std::string host = PDM::GetMachineName();
 	if( host.empty() || host.find( '.' ) != std::string::npos )
 	{
 		return host;
@@ -190,19 +172,19 @@ std::wstring BlueSysInfo::GetSharedApplicationDataDirectory() const
 
 	std::string sharedApplicationDataPath;
 
-	if( xdgDataHome )
+	if( xdgDataHome && xdgDataHome[0] != '\0' )
 	{
 		sharedApplicationDataPath = xdgDataHome;
 	}
 	else
 	{
 		// Fallback to ~/.local/share if XDG not found
-		const char* home = std::getenv( "HOME" );
-		if( !home )
+		const std::string home = GetHomeDirectory();
+		if( home.empty() )
 		{
 			return L"";
 		}
-		sharedApplicationDataPath = std::string( home ) + "/.local/share";
+		sharedApplicationDataPath = home + "/.local/share";
 	}
 	return UTF8ToWide( sharedApplicationDataPath );
 }
@@ -239,35 +221,13 @@ uint64_t BlueSysInfo::GetProcessStartTime() const
 
 std::string BlueSysInfo::GetMachineUuid() const
 {
-	// systemd keeps the machine ID in /etc/machine-id; systems without systemd only have the D-Bus
-	// copy. Minimal containers often have neither, or an empty file, in which case there is no
-	// machine ID and we return an empty string like the other platforms do on failure.
-	for( const char* path : { "/etc/machine-id", "/var/lib/dbus/machine-id" } )
-	{
-		std::ifstream machineId( path );
-		std::string id;
-		if( !std::getline( machineId, id ) )
-		{
-			continue;
-		}
-		id.erase( id.find_last_not_of( " \t\r" ) + 1 );
-
-		// A valid ID is 32 lower case hex characters. Anything else, including the literal
-		// "uninitialized" written during first boot, is not a usable machine ID.
-		const bool isHex = std::all_of( id.begin(), id.end(), IsLowerCaseHexDigit );
-		const bool isValid = id.size() == 32 && isHex;
-		if( isValid )
-		{
-			return id;
-		}
-	}
-	return "";
+	return PDM::GetMachineUuidString();
 }
 
 std::wstring BlueSysInfo::GetMachineName() const
 {
 	// Short host name, matching GetComputerNameW on Windows and the macOS implementation.
-	std::string host = GetHostName();
+	std::string host = PDM::GetMachineName();
 	host = host.substr( 0, host.find( '.' ) );
 	return UTF8ToWide( host );
 }
@@ -316,7 +276,7 @@ BlueSysInfoCpu::BlueSysInfoCpu() :
 	}
 
 	case PDM::CPUArchitecture::X86_64: {
-		m_architecture = "Intel64";
+		m_architecture = "AMD64";
 		break;
 	}
 
@@ -334,14 +294,20 @@ BlueSysInfoCpu::BlueSysInfoCpu() :
 		m_architecture = "UNKNOWN";
 	}
 
+	std::string platform = m_architecture;
+	if( pdmCpu.architecture == PDM::CPUArchitecture::X86_64 && vendor.find( "Intel" ) != std::string::npos )
+	{
+		platform = "Intel64";
+	}
+
 	std::stringstream identifierStream;
 
 	identifierStream
-		<< m_architecture
-		<< " Family" << m_family
-		<< " Model" << model
-		<< " Stepping" << stepping
-		<< " , " << vendor;
+		<< platform
+		<< " Family " << m_family
+		<< " Model " << model
+		<< " Stepping " << stepping
+		<< ", " << vendor;
 
 	m_identifier = identifierStream.str();
 }
@@ -352,48 +318,9 @@ BlueSysInfoOs::BlueSysInfoOs()
 	m_platform = LINUX;
 	m_suite = DESKTOP;
 
-	std::ifstream osReleaseInfoFile( "/etc/os-release" );
-
-	if( !osReleaseInfoFile.is_open() )
-	{
-		return;
-	}
-
-	std::string lineEntry;
-	while( std::getline( osReleaseInfoFile, lineEntry ) )
-	{
-		const auto position = lineEntry.find( "=" );
-		const auto key = lineEntry.substr( 0, position );
-		const auto value = lineEntry.substr( position + 1 );
-
-		if( key == "VERSION" )
-		{
-			const auto versionEnd = value.find( " " );
-			std::string semanticVersionString = value.substr( 1, versionEnd - 1 ); // Offset by 1 to ignore leading "
-
-			std::istringstream versionStream( semanticVersionString );
-
-			std::vector<std::string> version;
-
-			std::string token;
-			while( std::getline( versionStream, token, '.' ) )
-			{
-				version.push_back( token );
-			}
-
-			if( version.empty() )
-			{
-				// Failed to retrieve version info from file
-				return;
-			}
-
-			m_majorVersion = ParseInteger( version.at( 0 ), 0 );
-			m_minorVersion = version.size() > 1 ? ParseInteger( version.at( 1 ), 0 ) : 0;
-			m_buildNumber = version.size() > 2 ? ParseInteger( version.at( 2 ), 0 ) : 0;
-
-			return;
-		}
-	}
+	m_majorVersion = ParseInteger( PDM::GetOSMajorVersion(), 0 );
+	m_minorVersion = ParseInteger( PDM::GetOSMinorVersion(), 0 );
+	m_buildNumber = ParseInteger( PDM::GetOSBuildNumber(), 0 );
 }
 
 BlueSysInfoMemory::BlueSysInfoMemory()

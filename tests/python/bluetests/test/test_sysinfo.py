@@ -120,8 +120,7 @@ class TestSysInfo(unittest.TestCase):
     def testMachineUuidIsValidLinuxMachineIdOrEmpty(self):
         machineUuid = blue.sysinfo.machineUuid
         if machineUuid:
-            self.assertEqual(len(machineUuid), 32)
-            self.assertTrue(all(c in '0123456789abcdef' for c in machineUuid), machineUuid)
+            self.assertRegex(machineUuid, '^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$')
         else:
             self.assertFalse(self._linuxMachineIdAvailable(), 'machine ID exists but blue returned none')
 
@@ -211,7 +210,7 @@ class TestCpu(unittest.TestCase):
 
     @unittest.skipUnless(platform.machine().lower() in ('x86_64', 'amd64', 'i386', 'i686', 'x86'), 'CPU family is only reported for x86')
     def testIdentifierContainsFamily(self):
-        self.assertIn('Family%d' % blue.sysinfo.cpu.family, blue.sysinfo.cpu.identifier.replace(' ', ''))
+        self.assertIn('Family %d' % blue.sysinfo.cpu.family, blue.sysinfo.cpu.identifier)
 
 
 class TestOs(unittest.TestCase):
@@ -230,7 +229,7 @@ class TestOs(unittest.TestCase):
         elif sys.platform == 'darwin':
             platformVersion = [int(x) for x in platform.mac_ver()[0].split('.')]
         elif sys.platform == 'linux':
-            platformVersion = [int(x) for x in platform.freedesktop_os_release()["VERSION"].split(' ')[0].split('.')]
+            platformVersion = [int(x) for x in platform.freedesktop_os_release()["VERSION_ID"].split('.')]
         else:
             return
         self.assertEqual(blue.sysinfo.os.majorVersion, platformVersion[0])
