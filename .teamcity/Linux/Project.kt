@@ -1,3 +1,5 @@
+// Copyright © 2026 CCP ehf.
+
 package Linux
 
 import jetbrains.buildServer.configs.kotlin.DslContext
@@ -71,7 +73,7 @@ class CarbonBuildLinux(buildName: String, configType: String, preset: String, ag
         param("env.VCPKG_BINARY_SOURCES", "clear;x-aws,s3://vcpkg-binary-cache-static/cache/,readwrite")
         param("env.X_VCPKG_REGISTRIES_CACHE", "%teamcity.build.checkoutDir%/%github_checkout_folder%/regcache")
         param("env.CMAKE_BUILD_PARALLEL_LEVEL", "8")
-        param("env.CTEST_PARALLEL_LEVEL", "8")
+        param("env.CTEST_PARALLEL_LEVEL", "1")
     }
 
 

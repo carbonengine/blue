@@ -7,8 +7,8 @@
   "registries": [
     {
       "kind": "git",
-      "repository": "https://github.com/carbonengine/vcpkg-registry.git",
       "baseline": "c2d8acc42022707ccb3a28f553c5b624b1580882",
+      "repository": "https://github.com/carbonengine/vcpkg-registry.git",
       "packages": [
         "python3",
         "carbon-*",

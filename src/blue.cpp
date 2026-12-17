@@ -364,7 +364,7 @@ PyObject* PyAtomicFileWrite(PyObject *self, PyObject* args)
 
 #if _WIN32
 
-	//	Py_ssize_t segcount;
+//	Py_ssize_t segcount;
 	HANDLE h;
 	wchar_t* fileName = PyUnicode_AsWideCharString( ufn, NULL );
 	{
